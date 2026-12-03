@@ -27,7 +27,7 @@ import (
 
 // registryFor builds a Registry whose tenants point at databases of the local test server
 // with the "local" secret form, as tenancytest's committed mode does.
-func registryFor(t *testing.T, client *laraveltest.Client, change func(cfg *pools.Config)) *pools.Registry {
+func registryFor(t testing.TB, client *laraveltest.Client, change func(cfg *pools.Config)) *pools.Registry {
 	t.Helper()
 
 	cfg := pools.Config{
@@ -51,7 +51,7 @@ func registryFor(t *testing.T, client *laraveltest.Client, change func(cfg *pool
 }
 
 // tenantOn registers a ready tenant whose database row names database on the local server.
-func tenantOn(t *testing.T, client *laraveltest.Client, database, secretRef string) models.Tenant {
+func tenantOn(t testing.TB, client *laraveltest.Client, database, secretRef string) models.Tenant {
 	t.Helper()
 
 	u, err := url.Parse(config.From(client.Context()).Database.URL)
@@ -72,7 +72,7 @@ func tenantOn(t *testing.T, client *laraveltest.Client, database, secretRef stri
 	return tenant
 }
 
-func testDatabase(t *testing.T, ctx context.Context) string {
+func testDatabase(t testing.TB, ctx context.Context) string {
 	t.Helper()
 
 	name, err := db.SelectOne[string](ctx, "select current_database()")

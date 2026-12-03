@@ -668,11 +668,11 @@ The self-check (AC-4.6) is not a separate guard. `tenancytest` runs it every tim
 - new job `isolation-roles`, with the same Postgres 16 service:
   1. `psql -f scripts/ci/roles.sql` as superuser. It creates:
      - `app_central` (LOGIN, no `CREATEDB`/`CREATEROLE`);
-     - `central_migrator` (owner of database `ecom_roles`);
+     - `central_migrator` (owner of database `corevia_roles`);
      - `tenant_migrator`;
      - `tenant_provisioner` (LOGIN `CREATEDB` `CREATEROLE`, not superuser);
 
-     then runs `REVOKE CONNECT ON DATABASE ecom_roles FROM PUBLIC; GRANT CONNECT … TO app_central, central_migrator`;
+     then runs `REVOKE CONNECT ON DATABASE corevia_roles FROM PUBLIC; GRANT CONNECT … TO app_central, central_migrator`;
   2. `go run . migrate --force` as `central_migrator`;
   3. `go test -tags roles ./tests/roles/...` with `DATABASE_URL` set to `app_central`, `TENANT_PROVISIONER_URL`, `TENANT_MIGRATOR_*` and `TENANT_DB_SECRET_V1`.
 
@@ -748,17 +748,17 @@ Every task is test-first. Each one ends with `scripts/verify.sh` green and is on
 - [x] **T-23 (S)**: Status-independence and house-tenant tests. (AC-15.1–15.4, 16.1, 16.2)
 
 **Phase 3: rollout and tooling**
-- [ ] **T-24 (L)**: `tenants:migrate`: targets, worker pool, coordinator bookkeeping, `Starting` capture, report, exit status, cohorts, skip-current rule. (AC-24.1, 24.2, 24.4)
-- [ ] **T-25 (S)**: `tenants:migrate-status` with exit 3 when behind or failed. (AC-24.3)
-- [ ] **T-26 (M)**: `tenancy.CreateDatabase`, `EnsureNotProduction`, `tenants:demo`, `scripts/setup.sh` changes, `.env.example`. (AC-21.4, 21.8)
+- [x] **T-24 (L)**: `tenants:migrate`: targets, worker pool, coordinator bookkeeping, `Starting` capture, report, exit status, cohorts, skip-current rule. (AC-24.1, 24.2, 24.4)
+- [x] **T-25 (S)**: `tenants:migrate-status` with exit 3 when behind or failed. (AC-24.3)
+- [x] **T-26 (M)**: `tenancy.CreateDatabase`, `EnsureNotProduction`, `tenants:demo`, `scripts/setup.sh` changes, `.env.example`. (AC-21.4, 21.8)
 
 **Phase 4: guards and gate**
-- [ ] **T-27 (M)**: Migration-set and schema-comparison guards. (AC-18.1, 18.5, 18.6, 18.7)
-- [ ] **T-28 (M)**: Central-access, house-flag, boundary and module-migration guards, plus the `tenancytest` import ban. (AC-23.7, 16.3)
-- [ ] **T-29 (M)**: Job registry guard and the empty `jobs.PlatformJobs`; Core dispatcher guard (`dispatch_test.go`) with its empty platform-dispatch allow-list and fixture case. (AC-6.6, 6.2)
-- [ ] **T-30 (S)**: Coverage gate. (AC-20.1, 20.2)
-- [ ] **T-31 (M)**: Roles suite (`tests/roles`, `scripts/ci/roles.sql`), `verify.sh` steps, `ci.yml` `isolation-roles` job, Postgres `max_connections`, gate test, and the branch-protection note for operations. (AC-4.4, 4.8, 4.6 roles, 23.8 roles, 20.3)
-- [ ] **T-32 (S)**: Benchmarks and the rollout smoke test; record results in `implementation.md`. (§7 NFRs)
+- [x] **T-27 (M)**: Migration-set and schema-comparison guards. (AC-18.1, 18.5, 18.6, 18.7)
+- [x] **T-28 (M)**: Central-access, house-flag, boundary and module-migration guards, plus the `tenancytest` import ban. (AC-23.7, 16.3)
+- [x] **T-29 (M)**: Job registry guard and the empty `jobs.PlatformJobs`; Core dispatcher guard (`dispatch_test.go`) with its empty platform-dispatch allow-list and fixture case. (AC-6.6, 6.2)
+- [x] **T-30 (S)**: Coverage gate. (AC-20.1, 20.2)
+- [x] **T-31 (M)**: Roles suite (`tests/roles`, `scripts/ci/roles.sql`), `verify.sh` steps, `ci.yml` `isolation-roles` job, Postgres `max_connections`, gate test, and the branch-protection note for operations. (AC-4.4, 4.8, 4.6 roles, 23.8 roles, 20.3)
+- [x] **T-32 (S)**: Benchmarks and the rollout smoke test; record results in `implementation.md`. (§7 NFRs)
 
 **Total: 32 tasks** (10 spikes, 22 build tasks). Rough size: 15 S × ½ + 11 M × 1 + 6 L × 2 ≈ 30.5 days, plus a buffer for fallbacks and review rework ≈ **32 to 37 developer-days**. The spikes (T-1 to T-10) take about 5.5 days and decide whether any fallback changes the plan.
 

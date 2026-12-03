@@ -1,0 +1,4 @@
+jobs:
+    verify:
+        steps:
+            - run: scripts/verify.sh --skip-roles

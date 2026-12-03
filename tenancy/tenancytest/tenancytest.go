@@ -17,7 +17,6 @@ import (
 	"sync"
 	"testing"
 
-	"go.laravel.com/config"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
@@ -42,6 +41,7 @@ type spec struct {
 	status   models.TenantStatus
 	house    bool
 	database placement
+	name     string
 }
 
 type placement int
@@ -51,6 +51,7 @@ const (
 	unreachableDatabase
 	behindDatabase
 	noDatabase
+	namedDatabase
 )
 
 var (
@@ -63,6 +64,12 @@ var (
 	// WithoutDatabase registers no database row, so entering fails with ErrNoTenantDatabase.
 	WithoutDatabase Option = func(s *spec) { s.database = noDatabase }
 )
+
+// OnDatabase registers a ready database row at name, such as a scratch database, with no schema
+// version yet, so tenants:migrate brings it up. It uses no tenant test database.
+func OnDatabase(name string) Option {
+	return func(s *spec) { s.database, s.name = namedDatabase, name }
+}
 
 // WithStatus sets the tenant's lifecycle status (default active).
 func WithStatus(status models.TenantStatus) Option {
@@ -79,8 +86,8 @@ func NewTenant(t testing.TB, client *laraveltest.Client, options ...Option) mode
 		option(&s)
 	}
 	ctx := client.Context()
-	if config.From(ctx).App.Env == "production" {
-		t.Fatal("tenancytest: test tenants are never created in production (BR-12)")
+	if err := tenancy.EnsureNotProduction(ctx); err != nil {
+		t.Fatalf("tenancytest: %v (APP_ENV=production, BR-12)", err)
 	}
 	st := stateOf(t, client)
 
@@ -94,11 +101,13 @@ func NewTenant(t testing.TB, client *laraveltest.Client, options ...Option) mode
 
 	switch s.database {
 	case ownDatabase:
-		st.register(t, tenant, st.claim(t, tenant), st.version)
+		st.register(t, tenant, st.claim(t, tenant), new(st.version))
 	case unreachableDatabase:
-		st.register(t, tenant, fmt.Sprintf("%s_unreachable_%d", st.central, tenant.ID), st.version)
+		st.register(t, tenant, fmt.Sprintf("%s_unreachable_%d", st.central, tenant.ID), new(st.version))
 	case behindDatabase:
-		st.register(t, tenant, fmt.Sprintf("%s_behind_%d", st.central, tenant.ID), behindVersion)
+		st.register(t, tenant, fmt.Sprintf("%s_behind_%d", st.central, tenant.ID), new(string(behindVersion)))
+	case namedDatabase:
+		st.register(t, tenant, s.name, nil)
 	}
 
 	SelfCheck(t, client)
@@ -225,7 +234,8 @@ func (st *state) claim(t testing.TB, tenant models.Tenant) string {
 	return s.database
 }
 
-func (st *state) register(t testing.TB, tenant models.Tenant, database, version string) {
+// register records the tenant's ready database. A nil version is a database no rollout has reached.
+func (st *state) register(t testing.TB, tenant models.Tenant, database string, version *string) {
 	t.Helper()
 
 	ctx := st.client.Context()
@@ -233,7 +243,10 @@ func (st *state) register(t testing.TB, tenant models.Tenant, database, version 
 		d.TenantID, d.ClusterID = tenant.ID, st.cluster.ID
 		d.Database, d.Role, d.SecretRef = database, "local", "local"
 		d.Status, d.SchemaStatus = models.DatabaseReady, models.SchemaCurrent
-		d.SchemaVersion, d.MigratedAt = &version, new(date.Now(ctx))
+		d.SchemaVersion, d.MigratedAt = version, new(date.Now(ctx))
+		if version == nil {
+			d.SchemaStatus, d.MigratedAt = models.SchemaBehind, nil
+		}
 	})
 	if err != nil {
 		t.Fatalf("tenancytest: registering the database of tenant %q: %v", tenant.Slug, err)

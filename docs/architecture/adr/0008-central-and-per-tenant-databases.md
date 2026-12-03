@@ -7,6 +7,11 @@
 - Supersedes: the data-placement parts of ADR-0004 (§1 pool by default, §2 RLS, §4 silo as the exception, and the parts of §5, "Testing isolation", "Risks", the developer checklist and the verification items that depend on them). See the note at the top of ADR-0004 for the exact list.
 - Amends: ADR-0005 (§3, §4, §6, §7, §9), ADR-0006 (§1, §3, §4, §7, §8, §9, §10), ADR-0007 (§1, §2, §4, §5.1).
 - Related: F-001 (tenant isolation), COR-05 (provisioning), COR-15 (export), COR-16 (purge), COR-23 (dedicated database placement), COR-27 (tenant schema rollout). Companion documents: `domain-model.md`, `roles-and-permissions.md`, `state-machines.md`.
+- **Proposed extension by [ADR-0009](0009-per-tenant-workers-queues-and-storage.md) (status: proposed, 2026-12-03; takes effect only when accepted):**
+  - §2.3: tenant jobs and workflow starts go through the Core dispatcher (`tenancy.Dispatch`, `tenancy.StartWorkflow`), and the `tenancy.Job` middleware also applies the tenant's infrastructure profile (breaker, rate limit, concurrency slot, timeout) before `tenancy.Run`. An unreachable tenant database opens that tenant's `database` breaker, so its jobs stop taking slots and connections (ADR-0009 §2.4).
+  - §1.1 and §4: `failed_jobs` stays central (`DB_QUEUE_FAILED_CONNECTION` = `central`, B10); a central index, `core_failed_jobs`, keyed by job ID, records the tenant of each failure without reading payloads (ADR-0009 §2.7). The tenant's infrastructure profile lives in central tables (`core_plan_infra`, `core_tenant_infra`, ADR-0009 §1.1).
+  - §4 and §6.3: storage paths stay `tenants/{id}/...` in every location, shared or dedicated; the bucket comes from the tenant's storage location (`core_storage_locations`), resolved by the Core files service. Purge deletes the prefix in the current location (and the previous one during a move) plus `incoming/tenants/{id}/` (ADR-0009 §3.1, §3.4).
+  - §2.2 and §7.1: worker concurrency per tenant is bounded globally by slots, which bounds each tenant database's worker connections (ADR-0009 §2.6).
 
 ## Context
 

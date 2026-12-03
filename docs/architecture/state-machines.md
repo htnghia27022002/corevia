@@ -2,7 +2,7 @@
 
 - Status: draft (living document, owned by the tech-architect, with the business analyst)
 - Date: 2026-12-03
-- Based on: ADR-0004, ADR-0005, ADR-0007, ADR-0008 (accepted), `domain-model.md`. Framework: `workflows.md`, `queues.md`, `events.md`, `database.md`, `queries.md`, `scheduling.md`.
+- Based on: ADR-0004, ADR-0005, ADR-0007, ADR-0008 (accepted), ADR-0009 (proposed, §9 only), `domain-model.md`. Framework: `workflows.md`, `queues.md`, `events.md`, `database.md`, `queries.md`, `scheduling.md`.
 - Catalogue: COR-05, COR-08, COR-25, SIGN-02 to SIGN-12, SF-05, ORD-02, PAY-01, PAY-02, PAY-06, INV-03, SHP-01, SHP-05, LRN-05, LRN-06, LRN-07a, LRN-08, ASM-08, ASM-10.
 
 Durations marked **(proposal)** need the product owner's confirmation. Q36 covers the tenant periods, and Q11 the refund rules.
@@ -38,6 +38,9 @@ The rule used here:
 | Stock reservation | **State field** plus an expiry job | Short-lived, one transaction per transition |
 | Shipment | **State field** (MVP: staff actions). Carrier booking (R2) is a **workflow** `BookShipment` | MVP transitions are manual. Carrier booking calls an external API with retries, then waits for tracking webhooks. |
 | Enrollment | **State field** | Lives for years. Grants and revocations are single transactions. |
+| Tenant queue breaker (proposed, ADR-0009) | **State field** in `core_tenant_queue_states`, mirrored in the cache | Changes in seconds, driven by failure counters and operators (§9.1) |
+| Tenant lane move (proposed, ADR-0009) | **State field** in `core_tenant_lanes` | One switch transaction, then natural draining (§9.2) |
+| Tenant storage move (proposed, ADR-0009) | **Workflow** `MoveTenantStorage` (`StartOnce` key `tenants.<id>.storage-move`); `core_tenant_infra.storage_move_state` is the source of truth | Many copy steps, each retried and resumable (§9.3) |
 | Assessment attempt | **State field** plus a deadline job | Short-lived, but the timer must be authoritative on the server whatever the job does. The submit guard enforces the deadline. |
 
 ## 1. Tenant lifecycle (Core, platform-level, COR-05, COR-08, COR-25, SIGN-02 to SIGN-12)
@@ -375,3 +378,76 @@ Access to lesson content is checked on every request through `HasAccess` (`activ
 | SM-4 | Q11: may a course be refunded or revoked after the learner has completed it or passed X % of it? Affects the guards on O8 and E3. | Product owner |
 | SM-5 | The late-capture rule (P7) needs the business analyst's acceptance: reopen if the stock still exists, otherwise staff refund | Business analyst, PAY-02 |
 | SM-6 | The attempt grace (30 s) and the policy for answers saved during the grace | Business analyst, ASM-08 |
+
+## 9. Tenant queues and storage (Core, platform-level) — **proposed, ADR-0009**
+
+These machines exist only if ADR-0009 (status: proposed) is accepted. They live in central tables and run in the control plane and in the `tenancy.Job` middleware. They never drop work: a paused or delayed job stays queued, and a job whose retry window ends becomes a failed job that can be retried (D24).
+
+### 9.1 Tenant queue breaker (`core_tenant_queue_states`, per tenant and scope)
+
+`scope` is a module (`commerce`, `core-tenant`, …) or `database` (the tenant's database, all modules).
+
+```
+              failures ≥ threshold in window and ratio ≥ threshold,
+              or 3 consecutive database_unavailable
+ ┌────────┐ ─────────────────────────────────────────────► ┌──────┐
+ │ closed │                                                │ open │◄──────────────┐
+ └───┬────┘ ◄──── probe succeeds ────┐                     └──┬───┘               │
+     │  ▲                            │                        │ cooldown elapsed  │ probe fails
+     │  │                     ┌──────┴────┐ ◄─────────────────┘                   │ (cooldown × 2,
+     │  │                     │ half_open ├───────────────────────────────────────┘  max 1 h)
+     │  │                     └───────────┘
+     │  │ operator resume (any state)
+     ▼  │
+ ┌────────┐   operator pause (from any state)
+ │ paused │
+ └────────┘
+```
+
+| # | From → To | Trigger | Guard | Side effects |
+|---|---|---|---|---|
+| QB1 | `closed` → `open` | Failure counters in the middleware | Thresholds from the tenant profile | `retry_at = now + cooldown`, `trip_count + 1`, cache key `t:{id}:breaker:{scope}` set, platform audit (system), `core.TenantQueueTripped` alerts operators |
+| QB2 | `open` → `half_open` | First job after `retry_at` | — | One probe job at a time (lock `t:{id}:probe:{scope}`) |
+| QB3 | `half_open` → `closed` | The probe job succeeds | — | Counters reset |
+| QB4 | `half_open` → `open` | The probe job fails | — | Cooldown doubled, at most 1 hour |
+| QB5 | any → `paused` | Operator | Permission (`roles-and-permissions.md` §3), reason | Audit. Never closes by itself. |
+| QB6 | `open`, `half_open`, `paused` → `closed` | Operator resume | Permission | Audit |
+
+- Every transition is a compare-and-set on (`state`, `version`) (§0 rule 2), then a cache write after the commit.
+- While `open` or `paused`: non-critical jobs of that tenant and scope are released without taking a slot or a database connection, and new dispatches go to the `-low` queue. **Critical jobs (ADR-0009 §2.4, Q50) are never held by any state of this machine.**
+- If the cache store is unavailable, the middleware treats every breaker as `closed` (fail open) and logs a warning.
+
+### 9.2 Tenant lane move (`core_tenant_lanes`, per tenant and module)
+
+```
+ (no row = shared lane) ──switch──► moving ──old lane drained──► active (on the new lane)
+         ▲                                                              │
+         └──────────── switch back (delete row, or switch to shared) ───┘
+```
+
+| # | From → To | Trigger | Guard | Side effects |
+|---|---|---|---|---|
+| LM1 | shared or `active` → `moving` | Operator moves the tenant's module | Target lane `active`, heartbeat within 5 minutes, serves the module, has room | One central transaction: `lane_id` = target, `previous_lane_id` = old, profile `version + 1`, audit. Cache cleared after commit; new dispatches reach the new lane within 15 s. |
+| LM2 | `moving` → `active` | A Core sweep every 5 minutes | Pending counter for the old lane is 0 and no dispatch went there for an hour | `drained_at` set, `previous_lane_id` cleared |
+
+- Jobs already queued are never moved; the old lane's workers run them. Workflow runs keep the queue they started on.
+- A lane is retired only when every queue of the lane reports zero jobs, including delayed ones, and no tenant is assigned.
+
+### 9.3 Tenant storage move (`core_tenant_infra.storage_move_state`)
+
+```
+ stable ──start──► copying ──all objects copied──► verifying ──counts and sizes match──► switched
+                                                        │ mismatch                          │ 7 days + operator
+                                                        └──► copying (retry missing)        ▼ confirms (re-auth)
+ stable ◄────────────────────────────── old prefix deleted ─────────────────────────── cleanup
+```
+
+| # | From → To | Trigger | Side effects |
+|---|---|---|---|
+| ST1 | `stable` → `copying` | Operator starts `MoveTenantStorage` | `storage_move_from_id` = old, `storage_location_id` = new, profile version bumped. Writes go to the new location, reads try the new one then the old one, deletes go to both. |
+| ST2 | `copying` → `verifying` | Last copy page done | — |
+| ST3 | `verifying` → `switched` or back to `copying` | Ledger compared with object metadata | Reads use only the new location |
+| ST4 | `switched` → `cleanup` | 7 days elapsed and an operator confirms with re-authentication | — |
+| ST5 | `cleanup` → `stable` | Old prefix deleted | `storage_move_from_id` cleared |
+
+Each step is a `run.Do` and is safe to repeat. A purge during a move deletes the prefix in both locations.

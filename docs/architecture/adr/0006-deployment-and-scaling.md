@@ -5,6 +5,11 @@
 - Deciders: product owner (decisions approved 2026-12-03), tech lead
 - Related: ADR-0001 (stack), ADR-0004 (tenancy), ADR-0005 (modules), ADR-0008 (central database and one database per tenant)
 - Amended by ADR-0008 (2026-12-03): the database is one central database plus one database per tenant, spread over one or more Postgres clusters. The migrate step, the connection budget, the pooler, backups, secrets and environments change accordingly. The affected sections say so inline. Mentions of silo databases below are superseded.
+- **Proposed amendment by [ADR-0009](0009-per-tenant-workers-queues-and-storage.md) (status: proposed, 2026-12-03; it takes effect only when ADR-0009 is accepted):**
+  - §1: each module gets a third queue, `<module>-low` (spill-over), served by `worker-<module>` after `-high` and the main queue, plus a one-replica `worker-<module>-low`. `worker-core` serves control-plane jobs only (`core-high,core`); tenant-triggered Core work (mail, notifications, timeline) moves to `core-tenant-high,core-tenant,core-tenant-low` on a new `worker-core-tenant` role. Pooled and dedicated **lanes** add `worker-lane-<L>` deployments serving `<module>[-high|-low]-<L>` queues, created by infrastructure-as-code (ADR-0009 §2.1, §2.5, §7).
+  - §3 "Queues": the recommended production backend becomes **Amazon SQS standard queues** (`sqs`) in Phase 2, not Redis, so that failed jobs land in the central `failed_jobs` table and the console can retry them per tenant. Phase 1 keeps `cloud` with the limits of ADR-0009 B12 and B13.
+  - §3 connection budget: per-tenant concurrency slots bound the worker load on each tenant database (ADR-0009 §2.6).
+  - §3 "Files": tenant files only through the Core files service, on configured disks per storage location (ADR-0009 §3).
 
 ## Context
 

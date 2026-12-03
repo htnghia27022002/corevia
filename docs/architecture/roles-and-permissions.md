@@ -2,7 +2,7 @@
 
 - Status: draft (living document). **This is the single roles and permissions document** for the platform. It covers both the mechanism and the matrices. The product docs point here instead of keeping their own copy.
 - Date: 2026-12-03
-- Based on: ADR-0004, ADR-0005, ADR-0007, ADR-0008 (accepted), `domain-model.md` §3.2. Framework: `authorization.md`, `authentication.md`, `middleware.md`.
+- Based on: ADR-0004, ADR-0005, ADR-0007, ADR-0008 (accepted), ADR-0009 (proposed; its rows are marked), `domain-model.md` §3.2. Framework: `authorization.md`, `authentication.md`, `middleware.md`.
 - Catalogue: COR-03, COR-12, COR-13, ADM-01, ADM-02, ADM-09, PLT-07, PLT-08, COR-21. Decisions: D7, D17 (Q33 open).
 
 ## 1. How a request is authorised (in order)
@@ -80,6 +80,18 @@ MVP: a single operator role with full access (COR-03). R2: the roles below (COR-
 | Approve or reject self-service signups in `pending_approval` (SS, SIGN-12) | ✓ | ✓ | – | – | – |
 | Turn the manual-approval switch on or off (SS, SIGN-12) (re-auth) | ✓ | – | – | – | – |
 | Edit platform settings (reserved slugs, signup switches) | ✓ | – | – | – | – |
+| *Proposed with ADR-0009 (COR-28 to COR-34):* | | | | | |
+| View a tenant's infrastructure: profile, lanes, queue states, backlog, metrics, failed-job index, storage usage and location (counts, states, timings, reason codes only) | ✓ | ✓ | ✓ | – | ✓ |
+| Edit plan infrastructure defaults (`core_plan_infra`) | ✓ | ✓ | – | – | – |
+| Set or clear a tenant infrastructure override (reason required, within platform ceilings) | ✓ | ✓ | – | – | – |
+| Pause or resume a tenant's queues; close a tripped breaker early | ✓ | ✓ | – | – | – |
+| Retry one failed job or workflow run of a tenant | ✓ | ✓ | ✓ | – | – |
+| Bulk retry, forget or flush a tenant's failed jobs; cancel a tenant's workflow run | ✓ | ✓ | – | – | – |
+| Register a queue lane, change its status | ✓ | ✓ | – | – | – |
+| Move a tenant's module to another lane (COR-33) | ✓ | ✓ | – | – | – |
+| Move a tenant to another storage location (COR-34); confirm deletion of the old copy (re-auth) | ✓ | ✓ (move) / – (confirm deletion) | – | – | – |
+
+The ADR-0009 rows add no access to tenant data: no screen shows job payloads, error texts, workflow inputs or outputs, or file names and contents (D21). Every action writes `core_platform_audit` with before and after values.
 
 No platform role can read or change tenant business data (orders, payments, learners, content) from the control plane. Impersonation is the only way in (ADR-0007 §4).
 
@@ -132,6 +144,7 @@ Legend: ✓ full, V view only, O own records only (assigned, authored or taught)
 | Staff invitations and roles (`core.staff`) | ✓ | ✓ (not owner or admins) | – | – | – | – | – | – |
 | Transfer ownership, cancel the tenant, impersonation policy | ✓ | – | – | – | – | – | – | – |
 | Plan, usage and tenant invoices (`core.billing`) | ✓ | V | – | – | – | V | – | – |
+| Usage page: storage against quota, file limits, "background work queued" notice (`core.usage`, proposed with ADR-0009, COR-30) | ✓ | ✓ | V | V | V | V | – | – |
 | Contacts list and profile (`core.contacts`) | ✓ | ✓ | – | ✓ | – | V | O (own learners) | – |
 | Audit log (`core.audit`) | ✓ | ✓ | – | – | – | V | – | – |
 | Exports (`core.exports`) | ✓ | ✓ | – | ✓ (orders, customers) | ✓ (stock) | ✓ | O (own course results) | – |

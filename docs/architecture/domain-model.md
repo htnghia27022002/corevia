@@ -2,7 +2,7 @@
 
 - Status: draft (living document, owned by the tech-architect)
 - Date: 2026-12-03
-- Based on: ADR-0004 (tenancy: resolution and context propagation), ADR-0005 (modules), ADR-0006 (deployment), ADR-0007 (control plane and house tenant, accepted), ADR-0008 (central database and one database per tenant, accepted)
+- Based on: ADR-0004 (tenancy: resolution and context propagation), ADR-0005 (modules), ADR-0006 (deployment), ADR-0007 (control plane and house tenant, accepted), ADR-0008 (central database and one database per tenant, accepted). §3.5 follows ADR-0009 (per-tenant workers, queues and storage, **proposed**).
 - Related: `roles-and-permissions.md`, `state-machines.md`, `docs/product/feature-catalog.md`
 
 This document fixes **who owns what**: which module owns each entity, which table prefix it uses, which database it lives in (central or tenant, ADR-0008), and how modules refer to each other. Feature architecture documents refine the columns. They must not move an entity to another owner without changing this document first.
@@ -169,6 +169,27 @@ Core events (in Core's `events/` package):
 - `core.MembershipChanged{TenantID, UserID, Role}`
 
 Modules may listen to them, since modules import Core.
+
+### 3.5 Tenant infrastructure profile, queues and storage (control plane) — **proposed, ADR-0009**
+
+These tables exist only if ADR-0009 (status: proposed) is accepted. All are central (P): they hold configuration and aggregates about tenants, never tenant business data, job payloads or file contents.
+
+| Entity (table) | T/P | Key fields | Relationships | Release, catalogue |
+|---|---|---|---|---|
+| Plan infrastructure defaults (`core_plan_infra`) | P | `plan_id` (unique), per-module job concurrency, total job concurrency, jobs per minute, soft and hard backlog, maximum job timeout, maximum `RetryFor` and `MaxErrors`, unfinished workflow runs, breaker thresholds, storage location kind, storage quota (bytes, objects), maximum file size, allowed file types, storage writes per minute, schedule limits, database statement timeout, `version` | FK `core_plans`. Business quotas stay in `core_plans.limits` | MVP: COR-28 |
+| Tenant infrastructure overrides (`core_tenant_infra`) | P | `tenant_id` (unique), one nullable override column per plan limit, `module_overrides jsonb`, `override_reason`, `override_expires_at`, `storage_location_id`, `storage_move_state` (`stable`, `copying`, `verifying`, `switched`, `cleanup`), `storage_move_from_id`, `version` | FK `core_tenants`, `core_storage_locations`. Created by `ProvisionTenant` | MVP: COR-28. Storage moves: COR-34 (R3) |
+| Queue lane (`core_queue_lanes`) | P | `name` (unique: `shared`, `p<n>`, `t<tenant id>`), `kind` (`shared`, `pooled`, `dedicated`), `modules`, `status` (`provisioning`, `active`, `draining`, `retired`), `deployment_ref`, `max_tenants`, `last_heartbeat_at` | Has many lane assignments | `shared` row: MVP (COR-29). Others: COR-33 (R3) |
+| Tenant lane assignment (`core_tenant_lanes`) | P | `tenant_id`, `module` (unique together), `lane_id`, `previous_lane_id`, `state` (`active`, `moving`), `switched_at`, `drained_at` | FK `core_tenants`, `core_queue_lanes`. No row = shared lane | R3: COR-33 |
+| Tenant queue state (`core_tenant_queue_states`) | P | `tenant_id`, `scope` (a module or `database`; unique together), `state` (`closed`, `open`, `half_open`, `paused`), `reason`, `opened_at`, `retry_at`, `trip_count`, `last_error_code`, `changed_by`, `version` | FK `core_tenants`. Transitions: `state-machines.md` §9.1 | MVP: COR-29 |
+| Failed job index (`core_failed_jobs`) | P | `job_id` (unique), `tenant_id` (nullable), `module`, `lane`, `job_name`, `connection`, `queue`, `error_code`, `critical`, `idempotent_retry`, `quarantined`, `failed_at`, `retried_at`, `retried_by`, `forgotten_at`, `forgotten_by` | Points by job ID to the framework's central `failed_jobs` row. Never stores the payload or the error text. Index (`tenant_id`, `failed_at`) | R2: COR-31 |
+| Tenant queue metrics (`core_tenant_queue_metrics`) | P | `tenant_id`, `module`, `lane`, `bucket_start` (5 minutes; unique together), `dispatched`, `started`, `succeeded`, `failed`, `released`, `spilled`, `delayed`, `duration_ms_sum`, `duration_ms_max`, `db_acquire_errors` | Pushed by workers. Kept 14 days; daily totals go to `core_tenant_usage` | R2: COR-32 |
+| Storage location (`core_storage_locations`) | P | `name` (unique), `kind` (`shared`, `dedicated`; `byo` only with COR-35), `private_disk`, `public_disk`, `bucket`, `region`, `cdn_url`, `credentials_ref` (never a secret), `dedicated_tenant_id`, `status` (`active`, `degraded`, `read_only`, `retired`), `accepting_new` | Each location is a configured disk pair | Shared: MVP (COR-30). Dedicated: COR-34 (R3) |
+| Tenant storage usage (`core_tenant_storage`) | P | `tenant_id` (unique), `bytes_used`, `objects_used`, `bytes_reserved`, `reconciled_at`, `drift_bytes` | FK `core_tenants`. Fast quota counter; the ledger is `core_files` in the tenant database, recounted nightly | MVP: COR-30 |
+
+- New usage meters in `core_tenant_usage`: `storage_bytes`, `storage_objects`, `jobs_processed`, `jobs_failed` (COR-26).
+- `core_files` (§3.4) keeps `path` = the full key `tenants/{id}/...` in every location. Under ADR-0009 its `disk` column holds the logical disk (`private` or `public`), and the bucket comes from the tenant's storage location, so moving a tenant between buckets rewrites no rows.
+- Under ADR-0009, `core_platform_audit` also records system transitions of tenant queue states, with `actor_user_id` null and `action` such as `queue.breaker.opened`.
+- Core event (proposed): `core.TenantQueueTripped{TenantID, Scope, Reason}`, for operator alerts only.
 
 ## 4. Commerce (`commerce_*`, entitlement `commerce`, sub-entitlements `commerce.warehouse`, `commerce.shipping`)
 

@@ -2,7 +2,7 @@
 
 - Status: draft (living document, owned by the tech-architect, with the business analyst)
 - Date: 2026-12-03
-- Based on: ADR-0004, ADR-0005, ADR-0007, ADR-0008 (accepted), ADR-0009 (proposed, §9 only), `domain-model.md`. Framework: `workflows.md`, `queues.md`, `events.md`, `database.md`, `queries.md`, `scheduling.md`.
+- Based on: ADR-0004, ADR-0005, ADR-0007, ADR-0008 (accepted), ADR-0009 (accepted 2026-12-03, §9 only), `domain-model.md`. Framework: `workflows.md`, `queues.md`, `events.md`, `database.md`, `queries.md`, `scheduling.md`.
 - Catalogue: COR-05, COR-08, COR-25, SIGN-02 to SIGN-12, SF-05, ORD-02, PAY-01, PAY-02, PAY-06, INV-03, SHP-01, SHP-05, LRN-05, LRN-06, LRN-07a, LRN-08, ASM-08, ASM-10.
 
 Durations marked **(proposal)** need the product owner's confirmation. Q36 covers the tenant periods, and Q11 the refund rules.
@@ -38,9 +38,9 @@ The rule used here:
 | Stock reservation | **State field** plus an expiry job | Short-lived, one transaction per transition |
 | Shipment | **State field** (MVP: staff actions). Carrier booking (R2) is a **workflow** `BookShipment` | MVP transitions are manual. Carrier booking calls an external API with retries, then waits for tracking webhooks. |
 | Enrollment | **State field** | Lives for years. Grants and revocations are single transactions. |
-| Tenant queue breaker (proposed, ADR-0009) | **State field** in `core_tenant_queue_states`, mirrored in the cache | Changes in seconds, driven by failure counters and operators (§9.1) |
-| Tenant lane move (proposed, ADR-0009) | **State field** in `core_tenant_lanes` | One switch transaction, then natural draining (§9.2) |
-| Tenant storage move (proposed, ADR-0009) | **Workflow** `MoveTenantStorage` (`StartOnce` key `tenants.<id>.storage-move`); `core_tenant_infra.storage_move_state` is the source of truth | Many copy steps, each retried and resumable (§9.3) |
+| Tenant queue breaker (amended by ADR-0009, accepted 2026-12-03) | **State field** in `core_tenant_queue_states`, mirrored in the cache | Changes in seconds, driven by failure counters and operators (§9.1) |
+| Tenant lane move (amended by ADR-0009, accepted 2026-12-03) | **State field** in `core_tenant_lanes` | One switch transaction, then natural draining (§9.2) |
+| Tenant storage move (amended by ADR-0009, accepted 2026-12-03) | **Workflow** `MoveTenantStorage` (`StartOnce` key `tenants.<id>.storage-move`); `core_tenant_infra.storage_move_state` is the source of truth | Many copy steps, each retried and resumable (§9.3) |
 | Assessment attempt | **State field** plus a deadline job | Short-lived, but the timer must be authoritative on the server whatever the job does. The submit guard enforces the deadline. |
 
 ## 1. Tenant lifecycle (Core, platform-level, COR-05, COR-08, COR-25, SIGN-02 to SIGN-12)
@@ -379,9 +379,9 @@ Access to lesson content is checked on every request through `HasAccess` (`activ
 | SM-5 | The late-capture rule (P7) needs the business analyst's acceptance: reopen if the stock still exists, otherwise staff refund | Business analyst, PAY-02 |
 | SM-6 | The attempt grace (30 s) and the policy for answers saved during the grace | Business analyst, ASM-08 |
 
-## 9. Tenant queues and storage (Core, platform-level) — **proposed, ADR-0009**
+## 9. Tenant queues and storage (Core, platform-level) — **amended by ADR-0009 (accepted 2026-12-03)**
 
-These machines exist only if ADR-0009 (status: proposed) is accepted. They live in central tables and run in the control plane and in the `tenancy.Job` middleware. They never drop work: a paused or delayed job stays queued, and a job whose retry window ends becomes a failed job that can be retried (D24).
+These machines are added by ADR-0009 (accepted by the product owner on 2026-12-03; this section was first recorded as proposed the same day). Each ships with its catalogue item (COR-29, COR-33, COR-34). They live in central tables and run in the control plane and in the `tenancy.Job` middleware. They never drop work: a paused or delayed job stays queued, and a job whose retry window ends becomes a failed job that can be retried (D24).
 
 ### 9.1 Tenant queue breaker (`core_tenant_queue_states`, per tenant and scope)
 

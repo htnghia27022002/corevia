@@ -5,9 +5,9 @@
 - Deciders: product owner (decisions approved 2026-12-03), tech lead
 - Related: ADR-0001 (stack), ADR-0004 (tenancy), ADR-0005 (modules), ADR-0008 (central database and one database per tenant)
 - Amended by ADR-0008 (2026-12-03): the database is one central database plus one database per tenant, spread over one or more Postgres clusters. The migrate step, the connection budget, the pooler, backups, secrets and environments change accordingly. The affected sections say so inline. Mentions of silo databases below are superseded.
-- **Amended by [ADR-0009](0009-per-tenant-workers-queues-and-storage.md) (accepted 2026-12-03).** First recorded here as a proposed amendment on 2026-12-03. This note is authoritative where the sections below differ. Two points stay open with the product owner as ADR-0009 "further points": the Phase 2 SQS backend and the `core` / `core-tenant` split; until they are answered, ADR-0009's recommendation applies:
+- **Amended by [ADR-0009](0009-per-tenant-workers-queues-and-storage.md) (accepted 2026-12-03).** First recorded here as a proposed amendment on 2026-12-03. This note is authoritative where the sections below differ. The production queue backend has since been decided by the product owner (NATS JetStream, ADR-0010, 2026-12-03). The `core` / `core-tenant` split stays open with the product owner as an ADR-0009 "further point"; until it is answered, ADR-0009's recommendation applies:
   - §1: each module gets a third queue, `<module>-low` (spill-over), served by `worker-<module>` after `-high` and the main queue, plus a one-replica `worker-<module>-low`. `worker-core` serves control-plane jobs only (`core-high,core`); tenant-triggered Core work (mail, notifications, timeline) moves to `core-tenant-high,core-tenant,core-tenant-low` on a new `worker-core-tenant` role. Pooled and dedicated **lanes** add `worker-lane-<L>` deployments serving `<module>[-high|-low]-<L>` queues, created by infrastructure-as-code (ADR-0009 §2.1, §2.5, §7).
-  - §3 "Queues": the recommended production backend becomes **Amazon SQS standard queues** (`sqs`) in Phase 2, not Redis, so that failed jobs land in the central `failed_jobs` table and the console can retry them per tenant. Phase 1 keeps `cloud` with the limits of ADR-0009 B12 and B13.
+  - §3 "Queues": the recommended production backend becomes **Amazon SQS standard queues** (`sqs`) in Phase 2, not Redis, so that failed jobs land in the central `failed_jobs` table and the console can retry them per tenant. Phase 1 keeps `cloud` with the limits of ADR-0009 B12 and B13. *Superseded by ADR-0010 (NATS JetStream), 2026-12-03.*
   - §3 connection budget: per-tenant concurrency slots bound the worker load on each tenant database (ADR-0009 §2.6).
   - §3 "Files": tenant files only through the Core files service, on configured disks per storage location (ADR-0009 §3).
 
@@ -77,7 +77,7 @@ The same pattern applies to Assessment exam windows: `worker-assessment` and `we
 | Database | Managed PostgreSQL. **Central database**: the default connection (`DATABASE_URL`, read replicas through `DB_READ_HOSTS`, `DB_STICKY=true`, `DB_WRITE_URL`). **Tenant databases**: one per tenant, on one or more tenant clusters listed in `core_db_clusters`, opened at runtime with `db.Open` (ADR-0008 §2, §7.3). Tenant clusters may need a provider other than Cloud (ADR-0008 B8). | `database.md#read-and-write-connections`, `database.md#opening-databases-at-runtime` |
 | Pooling | PgBouncer (or the provider's pooler) in **transaction mode** in front of every cluster. **Required** for tenant clusters (ADR-0008 §7.2), with `auth_query` for per-tenant roles, `min_pool_size = 0` and a small `default_pool_size`. | The application uses no session state. ADR-0004 V5 still covers prepared statements. |
 | Cache, sessions, locks | Redis or Valkey: `CACHE_STORE=redis`, `SESSION_DRIVER=redis` | `cache.md#the-redis-store`, `session.md`. Managed Valkey on Cloud. |
-| Queues | Phase 1: `QUEUE_CONNECTION=cloud` (managed, SQS-backed). Phase 2: `redis` (or `sqs`). | `queues.md#laravel-cloud`, `queues.md#drivers` |
+| Queues | Phase 1: `QUEUE_CONNECTION=cloud` (managed, SQS-backed). Phase 2: `redis` (or `sqs`). *Superseded by ADR-0010 (NATS JetStream), 2026-12-03.* | `queues.md#laravel-cloud`, `queues.md#drivers` |
 | Files | S3-compatible object storage (Cloud Object Storage or an `s3` disk), private bucket plus a public bucket behind a CDN (`AWS_URL` = CDN domain), keys under `tenants/{id}/...` | `filesystem.md`, `deployment.md#what-goes-on-the-server` |
 | Course video | A dedicated video provider (for example Mux, Cloudflare Stream or Bunny Stream; chosen in the Learning architecture), with signed playback. Upload and processing webhooks arrive on `Bare` routes (`routing.md#the-default-route-files`). | Never served from our object storage or our app |
 | Observability | OpenTelemetry traces through `OTEL_EXPORTER_OTLP_*`, `OTEL_SERVICE_NAME=<app>-<role>`, `OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=<env>` | `tracing.md#exporting-traces` |
@@ -113,7 +113,7 @@ For the central database that is about 900 client connections into PgBouncer, mu
 - autoscaling and scale-to-zero;
 - preview environments for every pull request;
 - managed Postgres and Valkey;
-- managed queues that scale workers on depth, latency and throughput (`queues.md#running-workers-on-laravel-cloud`);
+- managed queues that scale workers on depth, latency and throughput (`queues.md#running-workers-on-laravel-cloud`); as the production queue backend, superseded by ADR-0010 (NATS JetStream), 2026-12-03;
 - a scheduler toggle;
 - object storage, managed WebSockets (Reverb), and zero-downtime rollouts.
 
@@ -140,7 +140,7 @@ Settings:
 - Logs go to stdout and stderr.
 - One build artefact is promoted from staging to production.
 - Backing services are attached by URL (`DATABASE_URL`, `REDIS_URL`, `AWS_*`, `OTEL_*`).
-- Nothing in the code depends on Cloud. The `cloud` queue connection becomes `redis` with an env change.
+- Nothing in the code depends on Cloud. The `cloud` queue connection becomes `redis` with an env change. *Superseded by ADR-0010 (NATS JetStream), 2026-12-03.*
 
 ### 5. Deployment diagram
 
@@ -215,7 +215,7 @@ Settings:
 | Per-tenant restore | ≤ 1 business day | Restore the dump or a PITR copy into a new database, migrate it, switch the registry (ADR-0008 §6.4) |
 | Dedicated placement | Per contract | A dedicated or regional cluster (ADR-0008 §7.3) |
 | Object storage | Versioning plus cross-region replication | Provider features |
-| Redis | Not a source of truth | Cache and sessions can be lost. Queues on Cloud are SQS-backed. |
+| Redis | Not a source of truth | Cache and sessions can be lost. Queues on Cloud are SQS-backed. *Superseded by ADR-0010 (NATS JetStream), 2026-12-03.* |
 | Drills | A quarterly restore test | Runbook |
 
 ### 10. Secrets management

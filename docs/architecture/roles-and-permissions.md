@@ -2,7 +2,7 @@
 
 - Status: draft (living document). **This is the single roles and permissions document** for the platform. It covers both the mechanism and the matrices. The product docs point here instead of keeping their own copy.
 - Date: 2026-12-03
-- Based on: ADR-0004, ADR-0005, ADR-0007, ADR-0008 (accepted), ADR-0009 (proposed; its rows are marked), `domain-model.md` §3.2. Framework: `authorization.md`, `authentication.md`, `middleware.md`.
+- Based on: ADR-0004, ADR-0005, ADR-0007, ADR-0008 (accepted), ADR-0009 (accepted 2026-12-03; its rows are marked), `domain-model.md` §3.2. Framework: `authorization.md`, `authentication.md`, `middleware.md`.
 - Catalogue: COR-03, COR-12, COR-13, ADM-01, ADM-02, ADM-09, PLT-07, PLT-08, COR-21. Decisions: D7, D17 (Q33 open).
 
 ## 1. How a request is authorised (in order)
@@ -80,7 +80,7 @@ MVP: a single operator role with full access (COR-03). R2: the roles below (COR-
 | Approve or reject self-service signups in `pending_approval` (SS, SIGN-12) | ✓ | ✓ | – | – | – |
 | Turn the manual-approval switch on or off (SS, SIGN-12) (re-auth) | ✓ | – | – | – | – |
 | Edit platform settings (reserved slugs, signup switches) | ✓ | – | – | – | – |
-| *Proposed with ADR-0009 (COR-28 to COR-34):* | | | | | |
+| *Amended by ADR-0009 (accepted 2026-12-03; first recorded as proposed the same day), COR-28 to COR-34:* | | | | | |
 | View a tenant's infrastructure: profile, lanes, queue states, backlog, metrics, failed-job index, storage usage and location (counts, states, timings, reason codes only) | ✓ | ✓ | ✓ | – | ✓ |
 | Edit plan infrastructure defaults (`core_plan_infra`) | ✓ | ✓ | – | – | – |
 | Set or clear a tenant infrastructure override (reason required, within platform ceilings) | ✓ | ✓ | – | – | – |
@@ -144,7 +144,7 @@ Legend: ✓ full, V view only, O own records only (assigned, authored or taught)
 | Staff invitations and roles (`core.staff`) | ✓ | ✓ (not owner or admins) | – | – | – | – | – | – |
 | Transfer ownership, cancel the tenant, impersonation policy | ✓ | – | – | – | – | – | – | – |
 | Plan, usage and tenant invoices (`core.billing`) | ✓ | V | – | – | – | V | – | – |
-| Usage page: storage against quota, file limits, "background work queued" notice (`core.usage`, proposed with ADR-0009, COR-30) | ✓ | ✓ | V | V | V | V | – | – |
+| Usage page: storage against quota, file limits, "background work queued" notice (`core.usage`, amended by ADR-0009 (accepted 2026-12-03), COR-30) | ✓ | ✓ | V | V | V | V | – | – |
 | Contacts list and profile (`core.contacts`) | ✓ | ✓ | – | ✓ | – | V | O (own learners) | – |
 | Audit log (`core.audit`) | ✓ | ✓ | – | – | – | V | – | – |
 | Exports (`core.exports`) | ✓ | ✓ | – | ✓ (orders, customers) | ✓ (stock) | ✓ | O (own course results) | – |

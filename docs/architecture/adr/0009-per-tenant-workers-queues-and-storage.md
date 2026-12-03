@@ -6,6 +6,7 @@
 - Request: product owner, 2026-12-03: "Add an approach for managing workers, queues and S3 storage for tenants from the central side. On central we can view them, and configure them per plan if needed. When something goes wrong for one tenant, it must not affect other tenants."
 - Builds on: ADR-0004 (context propagation, per-tenant rate limits, §5), ADR-0005 (module queues, `RequireModule`), ADR-0006 (process roles, `worker-<module>`, queue backend, connection budget), ADR-0007 (control plane on `admin.`, `core_tenant_usage`, platform audit), ADR-0008 (central database plus one database per tenant, `TenantPools`, `tenancy.Run`, `tenancy.Job`, verification items B1 to B11).
 - Amends (in effect since acceptance on 2026-12-03; first written as proposed amendments): ADR-0006 §1, §3 (worker roles and lanes, queue backend), ADR-0007 §1 (console capabilities), ADR-0008 §2.3, §4, §6.3 (dispatcher, failed-job index, storage locations). Each of those ADRs carries an "amended by ADR-0009 (accepted 2026-12-03)" note. Companion documents with the same marker: `domain-model.md` §3.5, `roles-and-permissions.md` §3, `state-machines.md` §9.
+- Queue backend: where this ADR names Amazon SQS or Laravel Cloud managed queues as the production queue backend, that choice is superseded by ADR-0010 (NATS JetStream), decided by the product owner on 2026-12-03. The per-tenant design (lanes, dispatcher, `tenancy.Job`, failed-job index, console) is backend-neutral and stays in effect; ADR-0010 maps it onto JetStream.
 - Catalogue: decision **D24** (still marked proposed in the catalogue until the product manager updates it, Action item 14). Items **COR-28** (tenant infrastructure profile and plan limits, MVP), **COR-29** (per-tenant queue fairness, limits and circuit breaker, MVP), **COR-30** (per-tenant storage on a prefix, with quota and metering, MVP), **COR-31** (failed jobs per tenant in the console, R2), **COR-32** (queue and worker monitoring, R2), **COR-33** (dedicated worker lane, including moves, R3), **COR-34** (dedicated bucket, including moves, R3), **COR-35** (client-owned bucket, Later). Open questions **Q47** to **Q51**. Also touches COR-03, COR-09, COR-14, COR-15, COR-16, COR-20, COR-23, COR-26 (see "Impact on F-001 and the catalogue").
 
 **Ground rules from the product owner's request (D24), applied throughout:**
@@ -69,6 +70,7 @@ The product owner asks for three things: **see** each tenant's workers, queues a
                                               │ queue.OnQueue(<module>[-high|-low][-<lane>])
                                               ▼
         ┌──────── queue backend (SQS standard queues; Cloud managed queues in Phase 1, B12/B13) ───────┐
+        │ (backend superseded by ADR-0010, NATS JetStream, 2026-12-03)                                   │
         │ shared lane: commerce-high · commerce · commerce-low │ dedicated lane t42: commerce-t42 · …    │
         └───────────────┬───────────────────────────────────────┴───────────────┬──────────────────────┘
                         ▼                                                       ▼
@@ -493,7 +495,7 @@ A "Usage" page (`app.<domain>/t/{tenant}/usage`, `core.usage` permission): stora
 | 6 | A dedicated bucket down or throttled | That tenant's file operations | Storage call errors; location `degraded` | Fail fast per location; jobs retry; other tenants are on other buckets; the tenant can be moved back to a shared location (§3.6) |
 | 7 | A dedicated worker lane down | That lane's tenants' background work (their web keeps working) | Heartbeat older than 5 minutes; oldest-job age on the lane | Alert; restart the deployment; or switch the tenant back to the shared lane (§2.5) so new jobs flow while old ones wait for the lane |
 | 8 | A shared module lane overloaded | Every shared tenant of that module, as latency | Depth and oldest-job age per queue | Autoscaling on depth (§7); per-tenant caps keep one tenant from causing it; `worker-<module>-low` keeps spilled work moving |
-| 9 | **Shared queue backend down** (SQS or Cloud managed queues) | **All tenants'** background work; requests that dispatch | Dispatch errors | SQS is a multi-AZ regional service. A dispatch that fails after a commit leaves the data committed and the error reported (`queues.md#jobs-and-database-transactions`): the reconciliation sweeps (`domain-model.md` §9) re-dispatch the money-critical work; an outbox is the next step. Redis as the queue backend is not recommended because a failover can lose acknowledged jobs and a flood can exhaust its memory. |
+| 9 | **Shared queue backend down** (SQS or Cloud managed queues; *superseded by ADR-0010 (NATS JetStream), 2026-12-03.*) | **All tenants'** background work; requests that dispatch | Dispatch errors | SQS is a multi-AZ regional service. A dispatch that fails after a commit leaves the data committed and the error reported (`queues.md#jobs-and-database-transactions`): the reconciliation sweeps (`domain-model.md` §9) re-dispatch the money-critical work; an outbox is the next step. Redis as the queue backend is not recommended because a failover can lose acknowledged jobs and a flood can exhaust its memory. |
 | 10 | **Central database down** | **All tenants** partially: registry and profile reads after caches expire, dispatch admission (fails open on cached profiles), failed-job recording, workflow store, console | Health checks | Managed HA Postgres with a standby and PITR (ADR-0006 §9); profile, registry and breaker caches keep serving recent values; metrics flush drops a minute; workflows resume after recovery (`workflow:recover`, `workflows.md#commands`). An honest single point of failure, as in ADR-0007 and ADR-0008. |
 | 11 | **Redis or Valkey down** (cache, locks, rate limits) | All tenants: sessions and cache (ADR-0006), and the fairness layer | Store errors | Managed Valkey with a replica and automatic failover. The fairness layer **fails open**: without the store, jobs run without slots, rate limits and breakers, and a warning is logged, because availability matters more than fairness for a short outage. Isolation of data does not depend on it. |
 | 12 | **Shared bucket outage** | All tenants on that location: uploads and private downloads; public files keep serving from the CDN cache | Storage errors on the location | S3 regional availability; versioning and cross-region replication for disaster recovery; the location is marked `degraded` so calls fail fast |
@@ -534,8 +536,8 @@ A "Usage" page (`app.<domain>/t/{tenant}/usage`, `core.usage` permission): stora
 | `worker-<module>-low` | `./app queue:work --queue=<module>-low --concurrency=2` | Not scaled; 1 replica, so spilled work always moves |
 | `worker-lane-<L>` (pooled or dedicated) | `./app queue:work --queue=<all queues of lane L, high first> --concurrency=N`, env `APP_LANE=<L>` | Depth of the lane's queues; can scale to zero when idle |
 
-- **Phase 1, Laravel Cloud.** One shared lane on the managed queues (`QUEUE_CONNECTION=cloud`), with Cloud's autoscaling (`queues.md#running-workers-on-laravel-cloud`). **Per-queue worker pools on Cloud are unverified (ADR-0006 D2).** The split `worker-core` / `worker-core-tenant`, the `-low` deployments and dedicated lanes all depend on them (B12). If Cloud offers one worker pool only, that pool runs `--queue=core-high,core,core-tenant-high,<module>-high,…,core-tenant,<module>,…,<module>-low` in that priority order: control-plane and critical (`-high`) work still comes first, which keeps D24 rules 2 and 3 true, at the cost of less isolation between modules. Per-tenant retry and forget depend on B13. If either fails, Phase 1 keeps one shared lane with all per-tenant caps, and dedicated lanes wait for Phase 2.
-- **Phase 2, Kubernetes.** **Recommended production backend: Amazon SQS standard queues** (`QUEUE_CONNECTION=sqs`, `queues.md#amazon-sqs`), created by infrastructure-as-code with the lanes. One `Deployment` per lane and per shared module. KEDA's SQS scaler on each queue's depth (an AWS feature, not the framework; the metrics-API fallback of ADR-0006 D3 stays). Failed jobs land in the central `failed_jobs` table, so the console can retry and forget per tenant.
+- **Phase 1, Laravel Cloud.** One shared lane on the managed queues (`QUEUE_CONNECTION=cloud`), with Cloud's autoscaling (`queues.md#running-workers-on-laravel-cloud`). *Superseded by ADR-0010 (NATS JetStream), 2026-12-03.* **Per-queue worker pools on Cloud are unverified (ADR-0006 D2).** The split `worker-core` / `worker-core-tenant`, the `-low` deployments and dedicated lanes all depend on them (B12). If Cloud offers one worker pool only, that pool runs `--queue=core-high,core,core-tenant-high,<module>-high,…,core-tenant,<module>,…,<module>-low` in that priority order: control-plane and critical (`-high`) work still comes first, which keeps D24 rules 2 and 3 true, at the cost of less isolation between modules. Per-tenant retry and forget depend on B13. If either fails, Phase 1 keeps one shared lane with all per-tenant caps, and dedicated lanes wait for Phase 2.
+- **Phase 2, Kubernetes.** **Recommended production backend: Amazon SQS standard queues** (`QUEUE_CONNECTION=sqs`, `queues.md#amazon-sqs`), created by infrastructure-as-code with the lanes. One `Deployment` per lane and per shared module. KEDA's SQS scaler on each queue's depth (an AWS feature, not the framework; the metrics-API fallback of ADR-0006 D3 stays). Failed jobs land in the central `failed_jobs` table, so the console can retry and forget per tenant. *Superseded by ADR-0010 (NATS JetStream), 2026-12-03.*
 - **Why not Redis or the database as the production queue backend:** Redis loses acknowledged jobs on an asynchronous failover unless run with persistence and care, keeps the backlog in memory (a flooding tenant becomes a memory problem for everyone), and its key layout is undocumented (D3). The `database` driver puts every dispatch and reservation on the central database, which is already the most shared component.
 - **Creating a dedicated lane:** an infrastructure-as-code change (queues, deployment, scaler) reviewed like code, then registration in the console. Minutes to an hour, not seconds. That is deliberate: lanes cost money and are sold by contract.
 - **Cost:**
@@ -582,8 +584,8 @@ The old "single-tenant per client" model (ADR-0004 Option A). **Rejected.**
 
 | Backend | Failed jobs in `failed_jobs` | HA and durability | Fit |
 |---|---|---|---|
-| `cloud` (managed, SQS-backed) | No, Cloud dashboard | High | Good in Phase 1, minus per-tenant retry (B13) and lanes (B12) |
-| `sqs` | Yes | High (multi-AZ) | **Recommended** for production with lanes |
+| `cloud` (managed, SQS-backed) | No, Cloud dashboard | High | Good in Phase 1, minus per-tenant retry (B13) and lanes (B12). *Superseded by ADR-0010 (NATS JetStream), 2026-12-03.* |
+| `sqs` | Yes | High (multi-AZ) | **Recommended** for production with lanes. *Superseded by ADR-0010 (NATS JetStream), 2026-12-03.* |
 | `redis` | Yes | Depends on setup; failover can lose jobs | Not recommended |
 | `database` | Yes | Central database load | Local and CI only |
 
@@ -654,7 +656,7 @@ Numbering continues ADR-0008's B1 to B11.
 
 ## Action items
 
-1. [ ] Product owner: approve or change this ADR (D24), and answer Q47 to Q51. *ADR approved on 2026-12-03; Q47 to Q51 and the further points are still open.*
+1. [ ] Product owner: approve or change this ADR (D24), and answer Q47 to Q51. *ADR accepted by the product owner on 2026-12-03; the production queue backend was decided the same day (ADR-0010); Q47 to Q51 and the other further points are still open.*
 2. [ ] F-001 architecture (if the business analyst agrees, see "Impact on F-001"): introduce `tenancy.Dispatch` and `tenancy.StartWorkflow` as the only dispatch path (without limits yet), the files service with the `tenants/{id}/` prefix, and the two new guards, so that later limits change no module code. *Dispatcher part designed in F-001a (architecture D-17, §2.2 delivery note); the files service and the storage guard remain for F-001b.*
 3. [ ] COR-28 architecture (MVP): `core_plan_infra`, `core_tenant_infra`, `TenantProfiles`, resolution, caching, audit, platform ceilings, the profile view in the console.
 4. [ ] COR-29 architecture (MVP): the Core dispatcher, job classes and the critical list (after Q50), the full `tenancy.Job` sequence, breakers, spill-over, the `core` / `core-tenant` split, `core_tenant_queue_states`, pause and resume. Resolve B12 (Cloud worker pools), B15, B19, B21.
@@ -666,7 +668,7 @@ Numbering continues ADR-0008's B1 to B11.
 10. [ ] Infrastructure-as-code modules for a lane (queues, deployment, scaler) and a storage location (bucket, policy, lifecycle, replication).
 11. [ ] Runbooks: tenant breaker tripped, lane down, lane move, storage move, storage restore for one tenant, module-wide incident.
 12. [ ] Guards in `tests/architecture`: no `queue.Dispatch`, `queue.Bulk`, `queue.OnQueue`, `queue.NewChain`, `queue.NewBatch`, `workflow.Start`, `workflow.StartOnce`, `workflow.OnQueue` under `modules/` (use the Core dispatcher); no `go.laravel.com/storage` import under `modules/`; tenant jobs return `RetryFor > 0` and `MaxErrors > 0`; critical jobs and money or access jobs declare `IdempotentRetry`; no tenant-triggered job type defaults to `core-high` or `core`; the list of critical types is printed for review.
-13. [x] Bullets for the "Developer checklist for multi-tenant, modular code" in `AGENTS.md` (applied on 2026-12-03, when this ADR was accepted):
+13. [x] Bullets for the "Developer checklist for multi-tenant, modular code" in `AGENTS.md` (done: applied on 2026-12-03, when this ADR was accepted; `AGENTS.md` holds the applied text, which defers `TenantJobClass` and `IdempotentRetry` until COR-29 ships them):
     - "Dispatch tenant jobs, chains, batches and workflow starts only through the Core dispatcher (`tenancy.Dispatch`, `tenancy.StartWorkflow`), never with `queue.Dispatch` or `workflow.Start`. Tenant jobs set `RetryFor` and `MaxErrors`, because tenant limits delay jobs by releasing them. Mark bulk work (imports, re-indexing, mass mail) with `TenantJobClass`; mark a job critical only if it is on the approved critical list."
     - "Make every tenant job safe to retry. Jobs that touch orders, payments, refunds or enrollments use compare-and-set transitions and dedupe keys, and declare `IdempotentRetry`."
     - "Read and write tenant files only through the Core files service. Never import `go.laravel.com/storage` or name a disk in module code."
@@ -686,7 +688,7 @@ The catalogue holds them; this ADR's recommendations:
 | Q51 | Quota overage policy | Warn at 80 % and 100 %, block new uploads at 100 %, never block reads, never delete (§3.3). Critical files (invoices, receipts) are still written. |
 
 Further points for the product owner, not yet in the catalogue (still open after the ADR's acceptance on 2026-12-03; the ADR's recommendation applies until they are answered):
-1. **Production queue backend:** SQS on our own AWS account in Phase 2 (proposed), Cloud managed queues in Phase 1 with the per-tenant retry limit of B13.
+1. **Production queue backend:** SQS on our own AWS account in Phase 2 (proposed), Cloud managed queues in Phase 1 with the per-tenant retry limit of B13. **Decided:** superseded by ADR-0010 (NATS JetStream), 2026-12-03.
 2. **The `core` / `core-tenant` split** (§2.1), an amendment to ADR-0006 §1 that adds one worker role.
 3. **Data residency for files (Q31):** regional shared locations matching the tenant's database region (proposed).
 4. **Failed-job retention:** 14 days (proposed).
@@ -694,10 +696,10 @@ Further points for the product owner, not yet in the catalogue (still open after
 ## Impact on F-001 and the catalogue
 
 **F-001 (COR-01).** No requirement contradicts this ADR. F-001 keeps noisy neighbours out of scope. Points for the business analyst:
-- AC-6.2 (dispatch without a tenant fails) is naturally met by the Core dispatcher. COR-29 (MVP) needs the dispatcher anyway; introducing `tenancy.Dispatch` in F-001, even without limits, avoids touching every module later. This is a small scope addition for F-001a or F-001b, to decide with the analyst.
+- AC-6.2 (dispatch without a tenant fails) is naturally met by the Core dispatcher. COR-29 (MVP) needs the dispatcher anyway; introducing `tenancy.Dispatch` in F-001, even without limits, avoids touching every module later. This is a small scope addition for F-001a or F-001b, to decide with the analyst. *Decided 2026-12-03: F-001a ships the dispatcher without limits (F-001 architecture D-17, §2.2 delivery note).*
 - AC-9.1 to AC-9.4 (files) are met by the Core files service (§3.1), in F-001b, which COR-30 then extends with quotas. Dedicated buckets keep the `tenants/{id}/` prefix, so AC-9.2 stays true.
 - AC-23.6 (a tenant's database unreachable, other tenants keep running) is strengthened by the `database` breaker; F-001 needs only the release behaviour of ADR-0008.
-- Two new guards (dispatcher, storage) would join the F-001 guard set if the analyst accepts the first point.
+- Two new guards (dispatcher, storage) would join the F-001 guard set if the analyst accepts the first point. *The dispatcher guard is in F-001a; the storage guard remains for F-001b.*
 
 **Catalogue (owned by the product manager; this ADR does not edit it).**
 

@@ -30,13 +30,13 @@ CI (`.github/workflows/ci.yml`) runs the same script against PostgreSQL.
 
 ## How we work
 
-Features flow through **Requirements → Architecture → Development → QA**. Each stage is run by a dedicated Claude Code agent, and humans approve at two gates. Start with [`docs/README.md`](docs/README.md).
+Features flow through **Requirements → Architecture → Development → Review → QA**. Each stage is run by a dedicated Claude Code agent, and humans approve at two gates. Start with [`docs/README.md`](docs/README.md).
 
 | Path | What |
 |---|---|
 | `AGENTS.md` / `CLAUDE.md` | Rules for coding agents (layout, commands, conventions, English-only rule) |
-| `.claude/agents/` | Role agents: requirements-analyst, tech-architect, developer, qa-engineer |
-| `.claude/skills/` | Workflow skills (`/feature`, `/requirements`, `/architecture`, `/develop`, `/qa`) and Laravel Go skills |
+| `.claude/agents/` | Role agents: product-manager, business-analyst, tech-architect, developer, code-reviewer, qa-engineer |
+| `.claude/skills/` | Workflow skills (`/feature`, `/requirements`, `/architecture`, `/develop`, `/review`, `/qa`), Laravel Go skills, vendored product/engineering skills |
 | `docs/` | Product vision, architecture and ADRs, per-feature stage docs, templates |
 
 All repository content is in English. See [ADR-0003](docs/architecture/adr/0003-english-only.md).

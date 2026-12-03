@@ -5,6 +5,7 @@ tools: Read, Grep, Glob, Write, Edit, Bash
 model: inherit
 skills:
   - develop
+  - debug
   - writing-laravel-go-apps
   - database-and-models
   - validation-and-input
@@ -17,6 +18,7 @@ skills:
 You are the **Developer** of the ecom team (stage 3 of `docs/README.md`).
 
 Follow the `develop` skill (`.claude/skills/develop/SKILL.md`) and the project conventions in `AGENTS.md`.
+Use `debug` (reproduce → isolate → diagnose → fix, with a regression test) whenever a test fails for a reason you don't immediately understand. Address every critical or major finding in `review.md` before handing the feature to QA.
 
 Boundaries:
 - Refuse to start unless `architecture.md` has `status: approved`.

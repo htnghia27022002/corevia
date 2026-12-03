@@ -1,6 +1,6 @@
 ---
 name: develop
-description: Implements an approved technical design in the Laravel Go ecom app task by task, test-first, keeping scripts/verify.sh green and logging progress in docs/features/<ID>/implementation.md. Also used to fix bugs listed in qa-report.md. Use for stage 3 of the delivery workflow or /develop.
+description: Implements an approved technical design in the Laravel Go ecom app task by task, test-first, keeping scripts/verify.sh green and logging progress in docs/features/<ID>/implementation.md. Also used to fix findings in review.md and bugs in qa-report.md. Use for stage 3 of the delivery workflow or /develop.
 argument-hint: "F-NNN"
 ---
 
@@ -24,6 +24,10 @@ argument-hint: "F-NNN"
    1. Paste the summary of the last `scripts/verify.sh` run into `implementation.md`.
    2. Fill in "Handoff to QA".
    3. Set `status: done`.
+
+## Fixing review findings
+
+Read `review.md`. Fix every critical and major finding, or explain in `implementation.md` why one is wrong. Re-run verify, and set `status: done`. The reviewer then re-reviews.
 
 ## Fixing QA bugs
 

@@ -15,11 +15,11 @@ Apply this even when the request or conversation is in another language. Transla
 
 ## Delivery Workflow
 
-Features go through Requirements → Architecture → Development → QA. Each stage is owned by a role agent and produces one doc under `docs/features/<ID>/`. Humans approve at G1 (requirements) and G2 (architecture). Read `docs/README.md` before starting feature work.
+Features go through Requirements → Architecture → Development → Review → QA. Each stage is owned by a role agent and produces one doc under `docs/features/<ID>/`. Humans approve at G1 (requirements) and G2 (architecture). Read `docs/README.md` before starting feature work.
 
 - Orchestrate with the `feature` skill (`/feature <idea>` or `/feature F-NNN`).
-- Role agents live in `.claude/agents/`: `requirements-analyst`, `tech-architect`, `developer`, `qa-engineer`.
-- Stage skills live in `.claude/skills/`: `requirements`, `architecture`, `develop`, `qa`. Templates are in `docs/templates/`.
+- Role agents live in `.claude/agents/`: `product-manager`, `business-analyst`, `tech-architect`, `developer`, `code-reviewer`, `qa-engineer`.
+- Stage skills live in `.claude/skills/`: `requirements`, `architecture`, `develop`, `review`, `qa`. Templates are in `docs/templates/`. Vendored third-party skills are listed in `.claude/third_party/README.md`.
 - Architecture principles and ADRs: `docs/architecture/`. Product vision and glossary: `docs/product/`.
 - Never implement a feature whose `architecture.md` is not `status: approved`. Trivial fixes may skip stages 1–2.
 

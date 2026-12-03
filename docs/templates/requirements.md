@@ -3,7 +3,7 @@ feature: F-XXX-slug
 title: <Feature name>
 stage: requirements
 status: draft            # draft | approved
-owner: requirements-analyst
+owner: business-analyst
 updated: YYYY-MM-DD
 ---
 

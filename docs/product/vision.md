@@ -147,6 +147,11 @@ How the modules connect (through Core and events, never directly into each other
 | Pool (pooled tenancy) | The default model: many tenants share one database, each row tagged with its tenant, with row-level security as defence in depth |
 | Silo (siloed tenancy) | The enterprise option: one tenant gets a dedicated database, running the same code and features |
 | Tenant resolution | Working out which tenant a request belongs to: from the subdomain or custom domain for storefronts, and from the selected tenant plus a membership for the back office (ADR-0004) |
+| Tenant context | The single tenant on whose behalf a unit of work runs (a request, job, queued listener, workflow step, per-tenant scheduled run or console command). A unit of work has exactly one tenant context, or none (F-001) |
+| Tenant-owned data | A record that belongs to exactly one tenant for its whole life, and is reachable only in that tenant's context (F-001, ADR-0004) |
+| Platform-level data | A record that belongs to no tenant (for example the tenant registry, plans or framework tables). Each such table is on the platform allow-list with a reason (F-001, ADR-0004) |
+| Fail closed | The isolation rule that work with no tenant context sees no tenant-owned data and cannot store any, instead of seeing everyone's (F-001) |
+| Cross-tenant test | An automated test that proves a tenant-owned resource is unreachable from another tenant. Every tenant-owned table must be covered by one (F-001) |
 | Custom domain | A tenant's own domain (for example shop.client.vn) pointing at the platform, with a certificate issued automatically |
 | Impersonation | A support operator acting as a named tenant staff user to diagnose a problem: time-limited, read-only by default, visible, audited in both the platform and the tenant audit log, and subject to the tenant's consent setting. With platform metrics, the operator's only access to tenant data |
 | Contact / Party | The single Core record for a person (and later an organisation) in a tenant. Customers, learners, CRM leads and Ticketing requesters all reference it. Staff users are not Contacts |

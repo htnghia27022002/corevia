@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2026-12-03
 - Deciders: product owner, tech lead
+- Note: the coordinator relayed on 2026-12-03 that the product owner approved this ADR. The status stays `proposed` until the tech lead or product owner changes it in the repository. Agents do not set approval statuses.
 - Related: ADR-0004 (tenancy), ADR-0005 (modules), ADR-0006 (deployment). Catalogue: COR-03, COR-04, COR-05, COR-08, COR-09, COR-10, COR-11, COR-12, COR-13, COR-15, COR-16, COR-20, COR-24, ADM-03, ADM-09. Questions: Q13, Q28, Q29, Q30, Q33, Q35, Q36. Decisions: D14, D17, D20.
 - Companion documents: `docs/architecture/domain-model.md`, `docs/architecture/roles-and-permissions.md`, `docs/architecture/state-machines.md`
 
@@ -99,9 +100,11 @@ Rules:
 
 ### 3. Tenant billing sits behind a Core billing contract, not on Commerce orders
 
-**MVP (D14).** Billing is manual. The operator assigns a plan in the console, invoices outside the system, and moves the tenant through the lifecycle by hand. Core stores `core_tenants.billing_mode = 'manual'`. No billing code and no abstraction exist at the MVP, because there is only one (manual) implementation (principle 3 in `overview.md`).
+**MVP (D14).** Billing is manual. The operator assigns a plan in the console, invoices outside the system, and moves the tenant through the lifecycle by hand. Core stores `core_tenants.billing_mode = 'manual'`.
+- The console still goes through the **billing contract** (a Core `billing` package of plain functions, see §5.4). Its only MVP implementation is manual: it records what the operator did and emits the same normalised billing events that a provider will emit later.
+- A Go interface with several implementations is added only when the second implementation arrives (principle 3 in `overview.md`). The function signatures are the contract from day one, so callers do not change.
 
-**R2 (COR-10, COR-11).** Core introduces a **billing contract** when the second implementation arrives:
+**R2 (COR-10, COR-11).** The billing contract gets its first automated implementation:
 - Core owns the platform-level records: `core_subscriptions` (tenant, plan, period, status, provider reference) and `core_billing_events` (normalised inbound events with a unique provider event ID, for idempotency).
 - **The tenant lifecycle reacts only to normalised billing events**: `SubscriptionActivated`, `InvoicePaid`, `PaymentFailed` and `SubscriptionCancelled`. It does not care which provider produced them. See `state-machines.md` §1.
 - **Commands** go the other way: start a subscription, change the plan (with the proration rule from Q29) and cancel.
@@ -160,6 +163,102 @@ Cross-tenant access by the operator is limited to **two paths**.
 - **Trust as a product feature.** Vision principle 3 already promises "audited, time-limited impersonation". This ADR makes it the only way in.
 
 **System operations are not "operator access".** Provisioning, export (COR-15), purge (COR-16) and the per-tenant metering jobs run as system jobs inside `tenancy.Run` for one tenant, under RLS. They do not show tenant rows to operators. An export started by the operator at offboarding is delivered to the tenant owner, not to the operator (a change to COR-15, see "Open decisions").
+
+### 5. Self-service signup (deferred), extension points required now
+
+The product owner wants public self-service signup and payment for clients (COR-24, extended), delivered **last**, once the platform is stable. Nothing of the signup flow is built before then. The extension points below are fixed now, so that the release adds a surface and a provider, not a redesign.
+
+#### 5.1 Provisioning: one entry point, `ProvisionTenant`
+
+- Core has **one** provisioning action, `actions.ProvisionTenant(ctx, ProvisionRequest) (Tenant, error)` in `actions/tenants.go`. Today the operator console calls it. Later, the signup flow calls it, and so do tenant templates (PLT-12) and seeders (the house tenant).
+- **No provisioning logic in console handlers.** The `handlers/tenants` `Store` handler validates the form, authorises the operator, and calls the action. Nothing else.
+- **Idempotency.** `ProvisionRequest` carries an `IdempotencyKey`, stored in `core_tenants.provisioning_key` with a unique constraint:
+  - console: a key generated when the form is rendered, so a double submit returns the same tenant;
+  - signup: the signup ID;
+  - payment-confirmed provisioning: the provider's checkout or subscription ID, so that a retried payment webhook finds the existing tenant instead of creating a second one.
+- The action writes the Core rows in one transaction (tenant, domain, entitlements copied from the plan, settings defaults, the owner membership or invitation) and dispatches `core.TenantProvisioned`. Module seeding stays asynchronous and idempotent (§1).
+- It is an **action**, not a durable workflow. Its work is one transaction plus events (`database.md#transactions`, `events.md#database-transactions`).
+- The signup flow that waits for verification and payment can wrap it later. That wrapper is a workflow, `SignUpTenant`, started with `workflow.StartOnce` keyed by the signup ID. It waits for the verification and payment tokens with `run.WaitWithin` and ends by calling `ProvisionTenant` (`workflows.md#starting-a-run-once`, `workflows.md#waiting-and-resuming`). It is not built now.
+
+#### 5.2 Tenant lifecycle states for self-service
+
+The `core_tenants.status` enum gets every state now, even the ones the MVP never sets:
+
+`pending_verification` → `pending_payment` → `trial` → `active` → `past_due` → `suspended` → `cancelled` → `purged`, plus `provisioning` as the short technical state while the provisioning transaction and module seeding run.
+
+- `pending_verification`: the signup exists, but the owner's email (and, for a custom domain, the domain) is not verified. No storefront, no back office.
+- `pending_payment`: verified, waiting for the first payment, for plans without a trial or when the operator requires payment up front.
+- The MVP sets only `provisioning`, `active` and `suspended`, by operator action. Transitions, guards and timers are in `state-machines.md` §1.
+
+#### 5.3 Plan catalogue with public fields from day one
+
+`core_plans` gets these columns in the MVP migration, so a public pricing page can read them later with no schema change:
+- `is_public` (default `false`);
+- `display_name` and `description` (translation keys, or JSON per locale);
+- `price_minor`, `currency` and `billing_period` (`month`/`year`), nullable while billing is manual;
+- `trial_days`;
+- `sort_order`.
+
+The entitlement and quota set stays in `core_plan_modules` and `core_plans.limits`. At the MVP these fields are only edited in the console and shown to operators.
+
+#### 5.4 The Core billing contract
+
+The Core `billing` package is the only way into tenant billing, for the console now and for the signup flow later:
+
+| Operation | Purpose |
+|---|---|
+| `CreateCustomer(ctx, tenantID, billingContact)` | Register the tenant with the billing implementation |
+| `StartSubscription(ctx, tenantID, planID, StartOptions{Trial bool})` | Start a subscription or a trial |
+| `ChangePlan(ctx, tenantID, planID)` | Upgrade or downgrade (the proration rule comes with Q29) |
+| `Cancel(ctx, tenantID, reason, atPeriodEnd bool)` | Cancel |
+| `RecordInvoice(ctx, tenantID, Invoice)` / `RecordPayment(ctx, tenantID, Payment)` | Record an invoice or payment. The MVP manual implementation records offline invoices and payments entered by the operator. |
+| `HandleWebhook(ctx, provider, *web.Request)` | Verify the request, store it in `core_billing_events` (unique provider event ID), and emit normalised events. Unused at the MVP. |
+
+- **Implementations:** manual or offline at the MVP. Later, an external provider or the house tenant's Commerce, after the §3 criteria.
+- Every implementation emits the same normalised events (`SubscriptionActivated`, `InvoicePaid`, `PaymentFailed`, `SubscriptionCancelled`), and only those drive the lifecycle.
+- **The signup flow talks only to this contract.** It never calls a provider SDK or Commerce directly.
+
+#### 5.5 The signup surface (named now, built later)
+
+| Surface | Host and routes (proposed names) | Content source | Notes |
+|---|---|---|---|
+| Marketing and pricing | `www.<platform-domain>`: `/`, `/pricing` | House tenant's CMS pages (§2). The pricing table reads public plans through a Core read function. | A house-tenant storefront host. Nothing special in CMS. |
+| Signup | `www.<platform-domain>/signup` (`signup.create`, `signup.store`), `/signup/verify/{token}` (`signup.verify`), `/signup/{signup}/checkout` (`signup.checkout`), `/signup/{signup}/status` (`signup.show`) | Core handlers (`handlers/signups`, `handlers/signupverifications`, `handlers/signupcheckouts`) | Core routes in a `www.` domain group, registered before the house tenant's storefront routes. Domain routes take precedence (`routing.md#domain-routing`). |
+| Billing callbacks | `api.<platform-domain>/billing/webhooks/{provider}` | `billing.HandleWebhook` | A `Bare` route, so no session or CSRF |
+| After signup | `app.<platform-domain>/t/{tenant}` | Tenant back office | The owner lands in their new tenant |
+
+- The signup surface is **separate from the operator console**: different host, no operator session, and no operator abilities.
+- It is public Core code that reaches only platform tables and the `ProvisionTenant` action.
+- Pending signups live in a platform-level table, `core_signups` (email, chosen slug, plan, status, verification token hash, `provisioning_key`, IP, risk flags). It is added in the self-service release.
+
+#### 5.6 Abuse and safety hooks reserved now
+
+| Hook | Reserved now (MVP) | Built in the self-service release |
+|---|---|---|
+| Email verification | The `pending_verification` state. The owner's `users.email_verified_at` is used (`verification.md`). | Verification mail and the route |
+| Rate limiting per IP | A named limiter `signup` reserved in `bootstrap/app.go` conventions (`rate-limiting.md`) | `middleware.ThrottlePerMinute(...)` keyed by IP on `signup.store` and `signup.verify` |
+| Reserved subdomains | `core_reserved_slugs` (P), seeded with `admin`, `app`, `api`, `www`, `ingest`, `mail`, `support`, `status`… The console's slug validation already checks it at the MVP. | The same rule on the signup form |
+| CAPTCHA (optional) | A `SIGNUP_CAPTCHA` setting, off by default | A custom validation rule calling the provider (`validation.md`, custom rules) |
+| Fraud and manual approval | A platform setting `signup_requires_approval` (default `true` when the release ships) and a `requested` signup status | The operator approves or rejects signups in the console before `ProvisionTenant` runs. Risk flags (disposable email, IP velocity) are stored on `core_signups`. |
+
+#### 5.7 Identity of the person who signs up
+
+- The person who signs up becomes the **tenant owner**: a platform-level `staff` user, with an `owner` membership in the new tenant (D17).
+- If a staff user with that email already exists (an agency running several tenants), the signup asks them to sign in. It adds a membership instead of creating a second identity.
+- This depends on **Q33**. If the product owner rejects the platform-level staff identity, signup and memberships change together.
+
+#### 5.8 Phasing
+
+| Extension point | MVP | R2 | Self-service release |
+|---|---|---|---|
+| `ProvisionTenant` action (single entry point, idempotency key) | **Built.** Console, templates and house seeder call it. | Unchanged | Called by the `SignUpTenant` workflow |
+| Lifecycle states in the enum | **All states in the enum.** Only `provisioning`, `active` and `suspended` are used. | `trial`, `past_due`, `cancelled` and `purged` used (COR-08, COR-16) | `pending_verification` and `pending_payment` used |
+| Plan public fields | **Columns built**, edited by operators | Prices used by the billing contract (COR-10) | Read by `/pricing` |
+| Billing contract | **Manual implementation**, called by the console | External provider (COR-10, COR-11) | The signup checkout calls `StartSubscription` |
+| Reserved subdomains | **Built** (console validation) | Unchanged | Applied to signup |
+| Email verification, IP rate limit, CAPTCHA | Reserved only (state, limiter name, setting) | Login and email verification for staff (ADM-09, ADM-11) | Built for signup |
+| Manual-approval switch | Reserved only | — | Built: the `core_signups` approval queue in the console |
+| Signup and pricing pages | Not built (routes named in §5.5) | Marketing site on the house CMS | Built |
 
 ## Options considered
 
@@ -254,16 +353,16 @@ The control plane is Platform Core code on its own host, with stricter session r
 | ID | Effect of this ADR |
 |---|---|
 | COR-03 | Console on `admin.<platform-domain>`, operator identity (`kind = 'operator'`), MFA (proposed for MVP), short sessions, optional IP allow-list, platform audit |
-| COR-04 | Entitlements stay platform-level Core data, managed only in the control plane |
-| COR-05 | Provisioning writes Core tables only, plus a `TenantProvisioned` event. Module seeding is asynchronous and idempotent, with a per-module readiness flag |
-| COR-08 | The lifecycle gains a `past_due` state, and reacts to normalised billing events. The house tenant is exempt from automatic transitions (see `state-machines.md`) |
+| COR-04 | Entitlements stay platform-level Core data, managed only in the control plane. Plans get public-facing fields from the MVP (§5.3) |
+| COR-05 | Provisioning goes through the single idempotent action `ProvisionTenant` (§5.1). It writes Core tables only, plus a `TenantProvisioned` event. Module seeding is asynchronous and idempotent, with a per-module readiness flag |
+| COR-08 | The lifecycle gains the `past_due`, `pending_verification` and `pending_payment` states (§5.2). It reacts to normalised billing events. The house tenant is exempt from automatic transitions (see `state-machines.md`) |
 | COR-09, COR-20 | Read only from `core_tenant_usage`, written by modules |
 | COR-10, COR-11 | Behind a Core billing contract. First provider is external. House Commerce only after the switch criteria |
 | COR-12 | Platform roles as in `roles-and-permissions.md` |
 | COR-13 | Staff-only, read-only by default, signed single-use hand-off, consent per tenant setting, deny list |
 | COR-15 | An operator-started export is delivered to the tenant owner, not the operator |
 | COR-16 | Purge runs as a per-tenant system workflow under RLS, never with a bypass role |
-| COR-24 | The marketing site and the sign-up form are the house tenant's CMS pages |
+| COR-24 | Self-service signup and payment is delivered last. Its extension points are fixed in §5: the marketing and pricing pages are the house tenant's CMS on `www.`; signup is Core routes on `www.`; checkout goes through the billing contract; abuse hooks are reserved |
 | ADM-03 | The tenant audit log shows every operator action, including impersonation |
 | ADM-09 | Operator MFA proposed for the MVP. Staff MFA stays R2 |
 
@@ -286,6 +385,7 @@ The control plane is Platform Core code on its own host, with stricter session r
 5. Q30, together with Q29: choose the first external billing provider for R2. Agree that house Commerce billing waits for the six criteria in §3.
 6. COR-15: an operator-started export goes to the tenant owner, not to the operator.
 7. Whether single sign-on from a tenant back office into the house support and academy portals is wanted. Until then, tenant admins use a second, end-user login.
+8. Self-service signup (§5): confirm that it ships last, that manual approval of new tenants is on by default when it ships, and the starting list of reserved subdomains.
 
 ## Action items
 
@@ -295,3 +395,4 @@ The control plane is Platform Core code on its own host, with stricter session r
 4. [ ] Boundary test: forbid `is_house` / `IsHouse` under `modules/`.
 5. [ ] COR-13 architecture (R2): the grant flow, resolving C2 and C3.
 6. [ ] R2: a billing-provider ADR before COR-10.
+7. [ ] MVP (COR-04, COR-05, COR-01): build the cheap self-service hooks from §5.8. These are the full lifecycle enum, the plan public fields, `ProvisionTenant` with its idempotency key, `core_reserved_slugs`, and the manual billing implementation behind the `billing` functions.

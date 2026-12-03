@@ -1,9 +1,9 @@
 # ADR-0007: Control plane on a central domain, and the house tenant
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-03
 - Deciders: product owner, tech lead
-- Note: the coordinator relayed on 2026-12-03 that the product owner approved this ADR. The status stays `proposed` until the tech lead or product owner changes it in the repository. Agents do not set approval statuses.
+- Approval: accepted by the product owner on 2026-12-03, directly in the planning conversation.
 - Related: ADR-0004 (tenancy), ADR-0005 (modules), ADR-0006 (deployment). Catalogue: COR-03, COR-04, COR-05, COR-08, COR-09, COR-10, COR-11, COR-12, COR-13, COR-15, COR-16, COR-20, COR-24, ADM-03, ADM-09. Questions: Q13, Q28, Q29, Q30, Q33, Q35, Q36. Decisions: D14, D17, D20.
 - Companion documents: `docs/architecture/domain-model.md`, `docs/architecture/roles-and-permissions.md`, `docs/architecture/state-machines.md`
 

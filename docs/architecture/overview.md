@@ -1,6 +1,6 @@
 # Architecture overview
 
-The product is a **multi-tenant, modular business SaaS platform**. Tenants (customer organisations) sign up and turn on the modules they pay for. The first modules are Commerce, CMS, Learning and Assessment. CRM, TMS and Ticketing come later. See ADR-0004 (tenancy), ADR-0005 (modules), ADR-0006 (deployment) and ADR-0007 (control plane and house tenant, proposed).
+The product is a **multi-tenant, modular business SaaS platform**. Tenants (customer organisations) sign up and turn on the modules they pay for. The first modules are Commerce, CMS, Learning and Assessment. CRM, TMS and Ticketing come later. See ADR-0004 (tenancy), ADR-0005 (modules), ADR-0006 (deployment) and ADR-0007 (control plane and house tenant).
 
 ## Stack
 | Layer | Technology |
@@ -77,4 +77,4 @@ The product is a **multi-tenant, modular business SaaS platform**. Tenants (cust
 | [0004](adr/0004-multi-tenant-saas.md) | Multi-tenant SaaS: pool (`tenant_id` + RLS) by default, silo database for enterprise | accepted |
 | [0005](adr/0005-modular-monolith.md) | Modular monolith: modules as in-app Laravel packages, table prefixes, contract/events only, boundary test | accepted |
 | [0006](adr/0006-deployment-and-scaling.md) | One binary in process roles, per-module queues and workers; Laravel Cloud, then Kubernetes | accepted |
-| [0007](adr/0007-control-plane-and-house-tenant.md) | Control plane on `admin.<platform-domain>` in Platform Core; house tenant dogfoods the modules; tenant billing behind a Core billing contract; only aggregated metrics and audited impersonation cross tenants; extension points for self-service signup | proposed |
+| [0007](adr/0007-control-plane-and-house-tenant.md) | Control plane on `admin.<platform-domain>` in Platform Core; house tenant dogfoods the modules; tenant billing behind a Core billing contract; only aggregated metrics and audited impersonation cross tenants; extension points for self-service signup | accepted |

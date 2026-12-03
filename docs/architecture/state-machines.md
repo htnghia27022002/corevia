@@ -2,8 +2,8 @@
 
 - Status: draft (living document, owned by the tech-architect, with the business analyst)
 - Date: 2026-12-03
-- Based on: ADR-0004, ADR-0005, ADR-0007 (proposed), `domain-model.md`. Framework: `workflows.md`, `queues.md`, `events.md`, `database.md`, `queries.md`, `scheduling.md`.
-- Catalogue: COR-08, COR-24, SF-05, ORD-02, PAY-01, PAY-02, PAY-06, INV-03, SHP-01, SHP-05, LRN-05, LRN-06, LRN-07a, LRN-08, ASM-08, ASM-10.
+- Based on: ADR-0004, ADR-0005, ADR-0007 (accepted), `domain-model.md`. Framework: `workflows.md`, `queues.md`, `events.md`, `database.md`, `queries.md`, `scheduling.md`.
+- Catalogue: COR-05, COR-08, COR-25, SIGN-02 to SIGN-12, SF-05, ORD-02, PAY-01, PAY-02, PAY-06, INV-03, SHP-01, SHP-05, LRN-05, LRN-06, LRN-07a, LRN-08, ASM-08, ASM-10.
 
 Durations marked **(proposal)** need the product owner's confirmation. Q36 covers the tenant periods, and Q11 the refund rules.
 
@@ -29,7 +29,7 @@ The rule used here:
 | Machine | Implementation | Why |
 |---|---|---|
 | Tenant lifecycle | **State field** plus deadline columns, a daily sweep, and Core actions | Lives as long as the tenant. Deadlines (trial end, grace, retention) are edited by operators. |
-| Self-service signup (later) | **Workflow** `SignUpTenant` (`StartOnce` per signup), wrapping `ProvisionTenant` | Bounded (days). Waits for email verification and payment tokens with timeouts (ADR-0007 §5.1). |
+| Self-service signup (SS) | **Workflow** `SignUpTenant` (`StartOnce` keyed by the pending tenant), which ends in `ProvisionTenant`. The status of the pending row is still the source of truth. | Bounded (days). Waits for the verification, approval and payment tokens with `run.WaitWithin`, and cleans up on timeout (ADR-0007 §5.1). |
 | Tenant dunning (R2) | **Workflow** `TenantDunning` (`StartOnce` key `tenants.<id>.dunning`) | Bounded (the grace period). Sends reminders, waits for an `InvoicePaid` token with `run.WaitWithin`, and ends in suspension or recovery. |
 | Tenant purge (R2) | **Workflow** `PurgeTenant` (`StartOnce` key `tenants.<id>.purge`, `PurgeWhenFinished`) | Many steps (each module's tables, files, video assets, the silo database), each retried and resumable after a crash (`workflows.md#deleting-a-runs-data`) |
 | Order and order line | **State fields** | Each transition is one transaction triggered by checkout, a webhook, staff or a listener. The only timer is the unpaid expiry (a delayed job). |
@@ -39,21 +39,35 @@ The rule used here:
 | Enrollment | **State field** | Lives for years. Grants and revocations are single transactions. |
 | Assessment attempt | **State field** plus a deadline job | Short-lived, but the timer must be authoritative on the server whatever the job does. The submit guard enforces the deadline. |
 
-## 1. Tenant lifecycle (Core, platform-level, COR-05, COR-08, COR-24)
+## 1. Tenant lifecycle (Core, platform-level, COR-05, COR-08, COR-25, SIGN-02 to SIGN-12)
+
+The enum has ten states from the MVP (ADR-0007 §5.2). A self-service signup enters the registry as a `core_tenants` row in `pending_verification` **before** anything is provisioned (SIGN-02). `ProvisionTenant` is the only way into `provisioning`.
 
 ```
-   self-service only (later)                         operator console (MVP)
- ┌──────────────────────┐  verified   ┌─────────────────┐
- │ pending_verification ├────────────►│ pending_payment │
- └──────────┬───────────┘ (paid plan, └───────┬─────────┘
-            │ verified     no trial)          │ InvoicePaid
-            │ (trial plan)                    │
-            ▼                                 ▼
-      ┌──────────────┐  ProvisionTenant  ┌──────────────┐
-      │ provisioning │◄──────────────────┤ (from either)│
-      └──┬────────┬──┘                   └──────────────┘
- trial   │        │ no trial / manual billing
- plan    ▼        ▼
+ SELF-SERVICE (SS)                                              OPERATOR CONSOLE (MVP)
+ RegisterSignup                                                 ProvisionTenant(new request)
+      │                                                                   │
+      ▼                                                                   │
+ ┌──────────────────────┐ verified, switch on ┌──────────────────┐        │
+ │ pending_verification ├────────────────────►│ pending_approval │        │
+ └──┬─────────┬─────────┘                     └──┬─────────┬─────┘        │
+    │ expired │ verified, switch off             │approved │ rejected /   │
+    ▼         │                                  │         │ expired      │
+ (deleted)    ▼                                  ▼         ▼              │
+       payment needed? ──yes──► ┌─────────────────┐   (deleted)           │
+       (paid plan, no trial,    │ pending_payment ├──abandoned──►(deleted)│
+        or card-first trial)    └────────┬────────┘                       │
+              │ no                       │ InvoicePaid /                  │
+              │                          │ SubscriptionActivated          │
+              ▼                          ▼                                ▼
+       ═════════════════ ProvisionTenant (single entry point, idempotent) ══════════
+                                         │
+                                         ▼
+                                  ┌──────────────┐
+                                  │ provisioning │
+                                  └──┬────────┬──┘
+                       trial plan    │        │ no trial / paid / manual billing
+                                     ▼        ▼
      ┌───────┐ converted ┌────────┐ PaymentFailed ┌──────────┐
      │ trial ├──────────►│ active ├──────────────►│ past_due │
      └───┬───┘           └─┬──▲───┘◄──────────────┴────┬─────┘
@@ -71,11 +85,13 @@ The rule used here:
                                  (within retention)
 ```
 
+**Gate order for SS:** verification, then approval (when the switch is on), then payment (when needed), then `ProvisionTenant`. Approval comes before payment so that nobody is charged and then rejected. Pending rows hold no tenant data, so expired, rejected or abandoned signups are **deleted**: the slug is released, and `core_signups` and the platform audit keep the record.
+
 ### 1.1 What each state means for each surface
 
 | State | Storefront | Back office | API, jobs, schedules | Billing |
 |---|---|---|---|---|
-| `pending_verification`, `pending_payment` | Does not exist (`404`) | No tenant yet. The signup status page is on `www.` | None | Awaiting the first payment |
+| `pending_verification`, `pending_approval`, `pending_payment` | Neutral page (COR-02): nothing is reachable | No back office yet. The signup status page is on `www.` (`signup.show`). | None | Nothing charged before `pending_payment`, then awaiting the first payment |
 | `provisioning` | Neutral "coming soon" page | Owner invitation pending | Module seeding jobs only | — |
 | `trial` | Open | Open, with a trial banner | Open | No charge |
 | `active` | Open | Open | Open | Charged |
@@ -90,9 +106,12 @@ The rule used here:
 
 | # | From → To | Trigger | Guard | Side effects | Event |
 |---|---|---|---|---|---|
-| T1 | — → `pending_verification` | Signup form (later) | Slug free and not reserved. IP rate limit. CAPTCHA when on. | `core_signups` row (not a tenant row yet). Verification mail. | — |
-| T2 | `pending_verification` → `pending_payment` | Email verified (signup workflow) | Paid plan without trial, or the operator requires payment up front | Checkout through `billing.StartSubscription` | — |
-| T3 | `pending_*` / console → `provisioning` | `ProvisionTenant(ctx, req)` | Idempotency key unused (if used, return the existing tenant). Manual approval granted when `signup_requires_approval` is on. | One transaction: tenant, primary domain, entitlements from the plan, settings defaults, owner membership or invitation | `core.TenantProvisioned` |
+| T1 | — → `pending_verification` | `RegisterSignup` (SIGN-02) | Slug valid, free and not reserved (COR-02). IP and email rate limits. CAPTCHA (SIGN-11). Plan is public. An email that is already pending resends the verification instead. | Registry row with no entitlements, domains or memberships. The slug is held for 7 days **(proposal)**. Unverified `staff` user. `core_signups` row. Verification mail. Start `SignUpTenant`. | — |
+| T1x | `pending_*` → (deleted) | `SignUpTenant` timeout (unverified after 7 days, unpaid after 7 days **(proposals)**), or an operator rejects it (SIGN-12) | Still in the same `pending_*` state (CAS) | Delete the registry row and release the slug. Record the outcome on `core_signups` and in the platform audit. A neutral email on rejection. | — |
+| T2a | `pending_verification` → `pending_approval` | Email verified (SIGN-03) | `signup_requires_approval` is on | Added to the approval queue with risk signals | — |
+| T2b | `pending_approval` → next gate | An operator approves (SIGN-12) | Operator permitted (`roles-and-permissions.md` §3) | Continue to T2c or T3 | — |
+| T2c | `pending_verification` / `pending_approval` → `pending_payment` | Verified (and approved, when required) | Paid plan without trial, or a trial that requires a card (Q39) | `billing.StartSubscription`. Checkout (SIGN-06). | — |
+| T3 | `pending_*` → `provisioning`, or — → `provisioning` (console) | `ProvisionTenant(ctx, req)`. From SS: after the last gate (`InvoicePaid`, `SubscriptionActivated`, or no payment needed). From the console: directly. | Idempotency key: when it is already used, return the existing tenant. Slug not reserved. Every required gate passed. | One transaction: tenant row (or update of the pending row), primary domain, entitlements from the plan, settings defaults, owner membership (SS) or invitation (console) | `core.TenantProvisioned` |
 | T4 | `provisioning` → `trial` | All entitled modules report `ready_at`, or a timeout of 10 minutes (proposal), after which the tenant opens and unready modules show "setting up" | The plan has `trial_days > 0` | `trial_ends_at = now + trial_days` | `core.TenantStatusChanged` |
 | T5 | `provisioning` → `active` | Same as T4 | No trial, or manual billing (the MVP default) | — | `core.TenantStatusChanged` |
 | T6 | `trial` → `active` | `SubscriptionActivated` or `InvoicePaid` (billing contract), or an operator action (manual billing) | — | Clear `trial_ends_at` | `core.TenantStatusChanged` |
@@ -109,7 +128,7 @@ The rule used here:
 **Retention after purge (proposal, Q36):** PITR backups expire **35 days** after the purge (the managed PITR window, ADR-0006 §9), so the tenant's data is gone from every store within 35 days of `purged`. The deletion record states this date.
 
 **Idempotency:**
-- `ProvisionTenant` uses its idempotency key.
+- `ProvisionTenant` uses its idempotency key (`signup:<tenant_id>` for SS, a form key for the console), so a retried payment webhook never provisions twice. Billing webhooks are also de-duplicated by `core_billing_events`.
 - Every other transition is a compare-and-set on `core_tenants.status`.
 - Billing events are de-duplicated by `core_billing_events (provider, provider_event_id)`.
 - The workflows use `StartOnce`, so a second `PaymentFailed` while dunning returns the existing run (`workflows.md#starting-a-run-once`).

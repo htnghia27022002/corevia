@@ -1,8 +1,8 @@
 # Roles and permissions
 
-- Status: draft (living document). The catalogue's documentation plan item 5 places a product version in `docs/product/roles-permissions.md`, owned by the product manager. This architecture view fixes the mechanism and a starting matrix. The product manager may restate the matrix in product terms, but the mechanism lives here.
+- Status: draft (living document). **This is the single roles and permissions document** for the platform. It covers both the mechanism and the matrices. The product docs point here instead of keeping their own copy.
 - Date: 2026-12-03
-- Based on: ADR-0004, ADR-0005, ADR-0007 (proposed), `domain-model.md` §3.2. Framework: `authorization.md`, `authentication.md`, `middleware.md`.
+- Based on: ADR-0004, ADR-0005, ADR-0007 (accepted), `domain-model.md` §3.2. Framework: `authorization.md`, `authentication.md`, `middleware.md`.
 - Catalogue: COR-03, COR-12, COR-13, ADM-01, ADM-02, ADM-09, PLT-07, PLT-08, COR-21. Decisions: D7, D17 (Q33 open).
 
 ## 1. How a request is authorised (in order)
@@ -77,7 +77,8 @@ MVP: a single operator role with full access (COR-03). R2: the roles below (COR-
 | Request a **write** impersonation (re-auth) | ✓ | – | ✓ (with tenant approval when required) | – | – |
 | View the platform audit log | ✓ | ✓ | own entries | own entries | – |
 | Manage operator accounts and platform roles (re-auth) | ✓ | – | – | – | – |
-| Approve self-service signups (self-service release, ADR-0007 §5.6) | ✓ | ✓ | – | – | – |
+| Approve or reject self-service signups in `pending_approval` (SS, SIGN-12) | ✓ | ✓ | – | – | – |
+| Turn the manual-approval switch on or off (SS, SIGN-12) (re-auth) | ✓ | – | – | – | – |
 | Edit platform settings (reserved slugs, signup switches) | ✓ | – | – | – | – |
 
 No platform role can read or change tenant business data (orders, payments, learners, content) from the control plane. Impersonation is the only way in (ADR-0007 §4).
@@ -106,7 +107,7 @@ No platform role can read or change tenant business data (orders, payments, lear
 
 | Role | Kind | Release | Notes |
 |---|---|---|---|
-| `owner` | staff membership | MVP | Exactly one per tenant. The first admin, invited at provisioning or the person who signs up (ADR-0007 §5.7). Everything `admin` can do, plus the owner-only rows below. |
+| `owner` | staff membership | MVP | Exactly one per tenant. The first admin, invited at provisioning, or the person who signs up in SS (SIGN-07, ADR-0007 §5.7). Everything `admin` can do, plus the owner-only rows below. |
 | `admin` | staff membership | MVP | Full access to every entitled module (D7) |
 | `content_editor` | staff membership | R2 | CMS, and product and course marketing content |
 | `order_support` | staff membership | R2 | Orders, customers, manual enrollments, returns |
@@ -186,7 +187,7 @@ End-user abilities are `auth.GuestAbility` where guests are allowed (`authorizat
 
 | Aspect | MVP | R2 | R3+ |
 |---|---|---|---|
-| Platform roles | One role, `operator` (full). MFA proposed for the MVP (ADR-0007). | `owner`, `operator`, `support`, `billing`, `read_only` (COR-12). Impersonation (COR-13). | — |
+| Platform roles | One role, `operator` (full). Operator MFA required (COR-03, ADR-0007 C1). | `owner`, `operator`, `support`, `billing`, `read_only` (COR-12). Impersonation (COR-13). | — |
 | Tenant staff | `owner` + `admin` only. Every member is a full admin (D7, Q10). Admins author courses and questions. | Staff invitations (ADM-02). Predefined roles (PLT-07). Staff MFA (ADM-09). Instructor workspace (LRN-11). Grading queue (ASM-10). | Custom roles (PLT-08). API keys with scopes (COR-21). CRM and Ticketing roles. |
 | Abilities | **Written per action from the first feature.** `tenancy.Permit` allows any member. | The role map is filled in. No call sites change. | The role map moves to tables. |
 | Audit | Platform audit for operator actions | Tenant audit log (ADM-03), with impersonation | — |

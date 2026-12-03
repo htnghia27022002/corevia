@@ -62,16 +62,20 @@ Features go through Requirements → Architecture → Development → Review →
 
 ### Developer checklist for multi-tenant, modular code
 
-See ADR-0004, ADR-0005, ADR-0006 and ADR-0008 in `docs/architecture/adr/`.
+See ADR-0004, ADR-0005, ADR-0006, ADR-0008 and ADR-0009 in `docs/architecture/adr/`.
 
 - Tenant data lives in the tenant's own database. Tenant tables have no `tenant_id` column, and their unique constraints and indexes are per database (`unique (sku)`). Central tables are on the central allow-list, with a reason.
 - Register tenant migrations in the tenant set (Core: `database/migrations/tenant`; modules: their exported tenant list). Never register them in `migrations.All` or with `app.Migrations`. Write every migration as expand/contract.
 - Run all tenant work inside a resolved tenant connection: requests through `tenancy.Scope` / `tenancy.ResolveHost`, jobs and queued listeners with an explicit `TenantID` and the `tenancy.Job` middleware, workflow steps, commands and `r.Background` / `db.Outside` / goroutines through `tenancy.Run`. Load route models on that connection, so another tenant's record answers 404.
-- Never query the central database from module code. Use Core contracts. Never call `db.Open` or name the `central` connection outside Core's tenancy package.
+- Never query the central database from module code. Use Core contracts. Never call `db.Open` or `tenancy.Central` outside Core's tenancy package.
 - Include the tenant ID in every shared key, because record IDs repeat across tenants: cache and rate-limit keys, lock names, storage paths (`tenants/{id}/...`), queue payloads, `StartOnce` keys and workflow tokens, search filters, and channel names (`t.{tenant}.…`).
 - Module code lives in `modules/<name>/internal/`, in tables prefixed `<name>_`, and is registered in the module's `Register`. Never import another module's `internal/` or query another module's tables. Use its `contract` functions or `events`.
 - Reference people through the Core Contact (`contact_id`). Never add a module-local copy of name, email or phone. Reference staff by their central user ID, without a foreign key, and read their details through a Core contract.
 - Module jobs and workflows default to the module's queue (`JobOptions`/`WorkflowOptions`), and module routes are behind `RequireModule`.
+- Dispatch tenant jobs, chains, batches and workflow starts only through the Core dispatcher (`tenancy.Dispatch`, `tenancy.StartWorkflow`), never with `queue.Dispatch` or `workflow.Start`. Tenant jobs set `RetryFor` and `MaxErrors`, because tenant limits delay jobs by releasing them. Mark bulk work (imports, re-indexing, mass mail) with `TenantJobClass`; mark a job critical only if it is on the approved critical list.
+- Make every tenant job safe to retry. Jobs that touch orders, payments, refunds or enrollments use compare-and-set transitions and dedupe keys, and declare `IdempotentRetry`.
+- Read and write tenant files only through the Core files service. Never import `go.laravel.com/storage` or name a disk in module code.
+- Never put personal data in job errors or workflow attributes.
 - Every tenant-owned resource has a cross-tenant test (`tenancytest.AssertIsolated`). The boundary, migration-set, schema and central-access guards in `tests/architecture` must stay green.
 
 ## Skills

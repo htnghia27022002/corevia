@@ -2,7 +2,7 @@
 feature: F-001-tenant-isolation
 title: Tenant model and data isolation (delivery half F-001a)
 stage: architecture
-status: draft            # draft | approved
+status: approved         # draft | approved
 owner: tech-architect
 requirements: ./requirements.md
 updated: 2026-12-03
@@ -13,7 +13,7 @@ updated: 2026-12-03
 ## 0. Scope of this document
 
 - **This document covers F-001a only:** US-1 to US-7, US-14 to US-21, US-23 and US-24 (product-owner split at G1, 2026-12-03).
-- **F-001b** (US-8 to US-13 and US-22: cache, files, broadcasts, search, logs, traces, fail-closed visibility) gets its own design section or document **after ADR-0009** (per-tenant workers, queues, storage) is accepted. Nothing here depends on ADR-0009. AC-22.1 and AC-22.2 are not in F-001a and are ignored here.
+- **F-001b** (US-8 to US-13 and US-22: cache, files, broadcasts, search, logs, traces, fail-closed visibility) gets its own design section or document **after ADR-0009** (per-tenant workers, queues, storage) is accepted. Nothing here depends on ADR-0009's limits, lanes or storage. One part of ADR-0009 (proposed) is adopted early, without limits: the Core dispatcher `tenancy.Dispatch` / `tenancy.StartWorkflow` as the only way to dispatch tenant work (D-17), so that COR-29 later changes no module code. The files service with the `tenants/{id}/` prefix stays in F-001b. AC-22.1 and AC-22.2 are not in F-001a and are ignored here.
 - **Binding design:** ADR-0008 (accepted). Every deviation from it is listed in §7 and in the G2 summary of the stage report. The still-valid parts of ADR-0004, plus ADR-0005, ADR-0006, ADR-0007, `domain-model.md`, `roles-and-permissions.md` and `state-machines.md`, apply.
 - **Not built here** (owned elsewhere): host and custom-domain resolution, reserved names and the neutral page (COR-02); production provisioning and `ProvisionTenant` (COR-05); plans and `RequireModule` (COR-04); lifecycle transitions (COR-08); sign-in and invitation flows (ADM-01, CUS-01); `tenancy.Permit` and the role map (ADM-01 / PLT-07); the operator console (COR-03).
 - **Framework:** `go.laravel.com` v0.1.1. Guides are cited as `file.md#anchor`. Signatures marked "go doc" were read with `go doc` from the installed module.
@@ -23,7 +23,7 @@ updated: 2026-12-03
 F-001a builds the Core tenancy layer that every later feature runs inside:
 - a central **tenant registry** (`core_tenants`, `core_db_clusters`, `core_tenant_databases`, `core_tenant_migration_runs`, `core_memberships`);
 - a **pool registry service** (`tenancy/pools`) that opens each tenant's database lazily with `db.Open` and binds it to a context;
-- **`tenancy.Run`**, the single way into a tenant, plus `tenancy.Scope` (back office), `tenancy.ResolveHost` (storefront binding mechanism, installed in production by COR-02), `tenancy.Realm` (session realm check) and `tenancy.Job` (job middleware);
+- **`tenancy.Run`**, the single way into a tenant, plus `tenancy.Scope` (back office), `tenancy.ResolveHost` (storefront binding mechanism, installed in production by COR-02), `tenancy.Realm` (session realm check), the Core dispatcher `tenancy.Dispatch` / `tenancy.StartWorkflow` (dispatch time, D-17) and `tenancy.Job` (job middleware, execution time);
 - **two migration sets**, with the `tenants:migrate` and `tenants:migrate-status` commands built on `db.Migrator`;
 - **`tenancytest`**, which keeps four pre-built tenant test databases per test package and gives each test tenant a transaction on its own database, plus `AssertIsolated`;
 - the guard tests in `tests/architecture`, and a separate CI job that proves role refusal with non-superuser roles.
@@ -110,7 +110,8 @@ Import direction (no cycles): `bootstrap → commands, routes → tenancy → se
 tenancy/
   tenancy.go     ID, None, FromContext, Run, Current, Central, errors, IsMissingTenant
   http.go        Scope, ResolveHost, Realm, MarkRealm, RenderError, request transaction
-  jobs.go        Job (queue.Middleware)
+  jobs.go        Job (queue.Middleware), Scoped
+  dispatch.go    Dispatch, Bulk, StartWorkflow, StartWorkflowOnce (Core dispatcher, D-17)
   each.go        Each, IncludeSuspended
   databases.go   CreateDatabase (role + database + grants), EnsureNotProduction
   pools/
@@ -134,12 +135,12 @@ tests/roles/          role-refusal suite (build tag roles), run by verify.sh and
 scripts/ci/roles.sql  role and database setup for the roles suite
 ```
 
-### 3.2 `tenancy` API (Core only. Modules use only `Run`, `FromContext`, `Current`, `Job`, `Each`, `ID`.)
+### 3.2 `tenancy` API (Core only. Modules use only `Run`, `FromContext`, `Current`, `Job`, `Scoped`, `Dispatch`, `Bulk`, `StartWorkflow`, `StartWorkflowOnce`, `Each`, `ID`.)
 
 ```go
 type ID int64                                // the tenant's registry id
 const None ID = 0                            // "no tenant"; never a real tenant (AC-1.5, AC-21.5)
-func (id ID) MarshalJSON() ([]byte, error)   // refuses None: a tenant job cannot be queued without a tenant (AC-6.2, B22)
+func (id ID) MarshalJSON() ([]byte, error)   // refuses None: backstop for paths outside the dispatcher, e.g. queued listeners (AC-6.2, B22)
 
 func FromContext(ctx context.Context) (ID, bool)                   // AC-1.4, AC-1.5
 func Run(ctx context.Context, id ID, fn func(ctx context.Context) error) error
@@ -147,6 +148,12 @@ func Current(ctx context.Context) (models.Tenant, error)           // registry e
 func Central(ctx context.Context) context.Context                  // Core contracts only; banned under modules/ (AC-23.7)
 func IsMissingTenant(err error) bool                               // SQLSTATE 42P01 on a context with no tenant (C-8)
 func Job(id ID) queue.Middleware                                   // queues.md#job-middleware
+
+type Scoped interface{ Tenant() ID }                                // every tenant job and tenant workflow implements it: `return j.TenantID`
+func Dispatch(ctx context.Context, job Scoped) (queue.JobID, error)                   // go doc queue.Dispatch
+func Bulk(ctx context.Context, jobs ...Scoped) ([]queue.JobID, error)                 // go doc queue.Bulk
+func StartWorkflow(ctx context.Context, wf Scoped) (workflow.RunID, error)            // go doc workflow.PendingStart.Start
+func StartWorkflowOnce(ctx context.Context, key string, wf Scoped) (workflow.Started, error) // go doc workflow.PendingStart.StartOnce
 func Each(ctx context.Context, fn func(ctx context.Context, id ID) error, opts ...EachOption) error
 var IncludeSuspended EachOption
 
@@ -299,16 +306,27 @@ ResolveHost (global, prepended): id, err := Lookup(r, r.Host)
 
 ### 4.4 Jobs and queued listeners
 
-- **Dispatch.** A tenant job is a struct with `TenantID tenancy.ID` and plain IDs. `queue:"model"` fields are banned on tenant jobs until B4 is verified (C-5). Dispatching with `TenantID == None` fails, because `ID.MarshalJSON` refuses the encoding, so nothing is queued (AC-6.2, B22).
+- **Job shape.** A tenant job is a struct with `TenantID tenancy.ID`, plain IDs, and `func (j T) Tenant() tenancy.ID { return j.TenantID }`. `queue:"model"` fields are banned on tenant jobs until B4 is verified (C-5).
+- **Dispatch (D-17).** Tenant jobs are dispatched only through the Core dispatcher, `tenancy.Dispatch(ctx, job)` or `tenancy.Bulk(ctx, jobs...)`. In F-001a it applies only ADR-0009 §2.2 admission step 1, with no limits, lanes or counters:
+  1. `job.Tenant() == None` → `ErrNoTenant`, nothing queued (AC-6.2);
+  2. the context has a tenant and it differs from `job.Tenant()` → `ErrTenantSwitch`, nothing queued (AC-1.6). A central context (scheduler fan-out, Core contracts) may dispatch for any tenant;
+  3. `queue.Dispatch(ctx, job)` / `queue.Bulk(ctx, jobs...)` (go doc), on the job's default queue from `JobOptions` (module queue, ADR-0006). `Bulk` checks every job before pushing any.
+
+  Inside the request transaction (D-7), `queue.Dispatch` pushes after the outermost transaction commits and discards the job on rollback (go doc `queue.Dispatch`). Spike T-4 confirms that this holds for a transaction on the tenant pool. COR-29 later adds profile reads, classes, lane choice (`queue.OnQueue`) and counters inside these same functions, so module call sites do not change. Chain and batch helpers are not built in F-001a. The guard bans `queue.Chain`/`Batch` under `modules/` until COR-29 adds tenant-aware helpers.
+- **Backstop.** `ID.MarshalJSON` refuses `None`, so a tenant job that reaches the queue by another path (a queued listener whose event lacks a tenant, or Core code that bypasses the dispatcher) fails to encode and is not queued (B22). If B22 fails, the backstop is dropped. The dispatcher, the guard and `tenancy.Job(None)` (AC-6.3) still hold.
 - **Worker.** `Middleware()` returns `[]queue.Middleware{tenancy.Job(j.TenantID)}` first (`queues.md#assigning-middleware-to-jobs`). `tenancy.Job(id)`:
   - `id == None` → `queue.Fail(ErrNoTenant)`: the job fails permanently with a reason that names the missing tenant, and `Handle` never runs (AC-6.3, `queues.md#releasing-deleting-and-failing`);
   - otherwise `tenancy.Run(ctx, id, next)`. A connection-class failure inside is wrapped as `ErrUnavailable`, so the job retries per its `JobOptions` or fails with "tenant database unavailable" (AC-23.6). Jobs for other tenants are unaffected.
-- **Queued listeners** (`laravel.ListenQueued`) build the same kind of job from an event that carries `TenantID` (`events.md#queued-listeners`, AC-6.4).
+- **Queued listeners** (`laravel.ListenQueued`) build the same kind of job from an event that carries `TenantID` (`events.md#queued-listeners`, AC-6.4). The event system pushes them, not the dispatcher (ADR-0009 §2.2). A listener does little work, or dispatches a job through `tenancy.Dispatch`.
 - **Not in F-001a:** per-tenant fairness, rate limits and queues (ADR-0009, F-001b). The log values of the dispatching context travel with the job (`context.md#adding-to-the-context`), but the database binding does not. The explicit `TenantID` is the only source of truth.
 
 ### 4.5 Workflows
 
-The workflow struct carries `TenantID tenancy.ID` (JSON tag). Every `run.Step` / `run.Do` body calls `tenancy.Run(ctx, w.TenantID, …)` (`workflows.md#steps`). Runs start with `workflow.Attribute("tenant", id)` (`workflows.md#attributes`). Tokens and `StartOnce` keys include the tenant: `tenants.<id>.…` (ADR-0008 §4). A step after a wait re-enters its tenant like any other step (AC-6.5).
+The workflow struct carries `TenantID tenancy.ID` (JSON tag) and implements `Scoped`. Every `run.Step` / `run.Do` body calls `tenancy.Run(ctx, w.TenantID, …)` (`workflows.md#steps`). A step after a wait re-enters its tenant like any other step (AC-6.5).
+
+Runs are started only through `tenancy.StartWorkflow(ctx, wf)` or `tenancy.StartWorkflowOnce(ctx, key, wf)` (D-17). These apply the same checks as `Dispatch` (`None` → `ErrNoTenant`, other tenant → `ErrTenantSwitch`). They then call `workflow.Attribute("tenant", id).Start(ctx, wf)` (go doc `workflow.PendingStart`). `StartWorkflowOnce` prefixes the key with `tenants.<id>.`, so a `StartOnce` key always includes the tenant (ADR-0008 §4) without each caller remembering it. Tokens claimed in steps follow the same prefix rule by convention.
+
+`go doc workflow.Start` says a run "captures context values from ctx … and restores them on every advance". Spike T-8 (B11) records whether that includes the tenant database binding. Either way, steps re-enter `tenancy.Run`, which accepts the same tenant when it is already bound (§4.1).
 
 ### 4.6 Background work (`r.Background`, `laravel.Background`, `db.Outside`, goroutines)
 
@@ -322,7 +340,7 @@ Spike B11 records whether the framework carries the binding into `r.Background`.
 ### 4.7 Per-tenant scheduled work and commands
 
 - **`tenancy.Each(ctx, fn, opts...)`.** It lists eligible tenants from the central registry: `trial`, `active`, `past_due`, plus `suspended` with `IncludeSuspended` (BR-11). It calls `fn(ctx, id)` once per tenant, from the central context, continues after a failure, and returns `errors.Join` of the failures, each tagged with the tenant ID only (AC-7.1 to AC-7.3).
-- **A per-tenant scheduled task** is an `OnOneRunner` `s.Call` whose named function calls `Each` and dispatches one tenant job per tenant (`scheduling.md#running-on-one-runner`, `scheduling.md#testing`). Each job binds its own tenant.
+- **A per-tenant scheduled task** is an `OnOneRunner` `s.Call` whose named function calls `Each` and dispatches one tenant job per tenant with `tenancy.Dispatch` from the central context (`scheduling.md#running-on-one-runner`, `scheduling.md#testing`). Each job binds its own tenant. ADR-0009's `FanOutDue` control-plane job replaces the `s.Call` body in COR-29 without changing the per-tenant jobs.
 - **A platform task** does not call `Run`. A read of a tenant table from it is refused (AC-7.4).
 - **Commands that touch tenant data** declare `--tenant` with `Flags` (`console.md#arguments-and-options`) and call `tenancy.Run(ctx, tenancy.ID(c.tenant), …)`. Without `--tenant` the ID is `None`, so `Run` returns `ErrNoTenant`: exit status 1, and the message is printed (`console.md#exit-status`, AC-7.5). Fan-out commands use `Each`.
 
@@ -383,6 +401,7 @@ Spike B11 records whether the framework carries the binding into `r.Background`.
 
 | Kind | Name | Trigger | Idempotent? | Retry |
 |---|---|---|---|---|
+| Core dispatcher | `tenancy.Dispatch`, `Bulk`, `StartWorkflow`, `StartWorkflowOnce` | every tenant job dispatch and tenant workflow start | n/a (refuses before pushing; pushes after commit inside a transaction) | the caller gets `ErrNoTenant` / `ErrTenantSwitch` or the queue's error |
 | job middleware | `tenancy.Job(id)` | every tenant job and queued listener | n/a (binds only) | `ErrNoTenant` → `queue.Fail`. `ErrUnavailable` → the job's `JobOptions`. |
 | schedule pattern | `tenancy.Each` + one job per tenant | `OnOneRunner` task (later features) | each job is idempotent (later features) | per job |
 | command | `tenants:migrate` | deploy step | yes: `Migrate` skips applied migrations; reruns touch only behind/failed tenants | rerun |
@@ -405,12 +424,13 @@ Spike B11 records whether the framework carries the binding into `r.Background`.
 | D-7 | Request transaction in `Scope` / `ResolveHost` (roll back when `res.Status >= 500`) | Per-action transactions | ADR-0008 §2.3 and AC-3.7. If B6 fails, the fallback is per-action transactions (C-3). |
 | D-8 | Session realm marker `realm` (`central` / `tenant:<id>`), written by `MarkRealm` and checked by `Realm` after `auth.Session`. **A missing marker counts as `central`.** | A missing marker counts as a mismatch | Fail closed for end users: an end-user login that forgets `MarkRealm` is logged out on storefronts, which is loud and safe. It also keeps `client.ActingAs` usable for staff tests, because `ActingAs` bypasses the session (`authentication.md#testing`). |
 | D-9 | Lazy pool eviction on acquire. No sweeper goroutine. | A 30 s background sweep (ADR-0008 §2.2) | `IdleTimeout` already releases idle server connections. An idle process holding closed-connection pools costs memory only. Avoids goroutine lifecycle in every command, since `services.New` runs for every command. |
-| D-10 | `tenancy.ID.MarshalJSON` refuses `None`, so a tenant job without a tenant cannot be queued (AC-6.2) | A `tenancy.Dispatch` wrapper plus a ban on `queue.Dispatch` | The framework has no dispatch hook. The type makes the guarantee hold for every dispatch path (`queue.Dispatch`, `Bulk`, chains, queued listeners). Needs B22. The fallback is the wrapper plus an AST guard. |
+| D-10 | `tenancy.ID.MarshalJSON` refuses `None`, as a **backstop** behind the dispatcher (D-17) | Rely on the dispatcher alone | The framework has no dispatch hook, and queued listeners are pushed by the event system, not the dispatcher. The type covers those paths. Needs B22. If B22 fails, the backstop is dropped, and AC-6.2 still holds through D-17 and its guard. |
 | D-11 | `tenancytest` keeps **four pre-built tenant test databases per test package**: `<central test db>_t1 … _t4` (for example `ecom_test_1_t1`). Each test tenant gets one of them and a transaction on it. At most 4 tenants per test. | `CREATE DATABASE` per test tenant | Meets "test tenant ≤ 1 s p95" (Q-12). Like `RefreshDatabase`, databases persist between runs and are rebuilt when the tenant set changes (`Migrator.Status` shows an applied migration that is no longer registered). |
 | D-12 | `tenancytest` **committed mode** (`tenancytest.Committed(client)`): the real `Registry` on the same test databases with `secret_ref = local`, and a `TRUNCATE` of the tenant tables at cleanup. Used only where real connections or real commits matter (AC-3.7, AC-5.3, AC-14.x, AC-23.5). | Every test committed | Real pools and concurrency where an AC needs them, and fast rollback everywhere else |
 | D-13 | Tenant test pools are opened with `db.Config{StatementSavepoints: true}` (go doc `db.Config`) | — | A failing statement (a unique violation in AC-5.2) must not abort the test's tenant transaction, as `RefreshDatabase` does for the central one (go doc `RefreshDatabase`) |
 | D-14 | Spike tests live in `tests/spikes/` during development. Each is promoted into the feature test that covers the mechanism, or deleted before review. | Keep permanent framework-contract tests | AGENTS.md: do not test framework behaviour itself. The feature tests exercise the same behaviour through application code, and they are re-run on every framework upgrade (ADR-0008 consequences). |
 | D-15 | Local demo tenants come from a command (`tenants:demo`), not a seeder | A seeder with `db.Outside` | Seeders share one transaction (go doc `Seeder`). A command can refuse production cleanly and is idempotent per step. |
+| D-17 | **Core dispatcher adopted from ADR-0009 (proposed), without limits.** `tenancy.Dispatch`, `tenancy.Bulk`, `tenancy.StartWorkflow` and `tenancy.StartWorkflowOnce` are the only way to dispatch tenant work. In F-001a they check the tenant (`None` → `ErrNoTenant`, other tenant → `ErrTenantSwitch`), add the `tenant` workflow attribute and prefix `StartOnce` keys, then call `queue.Dispatch` / `queue.Bulk` / `workflow.Attribute(...).Start`. A guard bans the direct calls under `modules/` and in Core outside `tenancy` (§9). | (a) `MarshalJSON` only (previous D-10); (b) wait for COR-29 | (a) cannot check that the job's tenant matches the context (AC-1.6) and does not add workflow attributes or key prefixes. (b) would mean editing every module's dispatch sites later. The F-001a version has no dependency on ADR-0009's tables, caches or limits, so it is valid whether or not ADR-0009 is accepted. If ADR-0009 is rejected, the dispatcher is still the AC-6.2 enforcement point. |
 | D-16 | `tenancy.ResolveHost` takes its `Lookup` as a field and is installed only by COR-02 (production) and by the fixture (tests) | Build host lookup over `core_tenant_domains` now | Host resolution is COR-02 scope. The binding order (before `StartSession`) is what B1 must prove, and the fixture proves it. |
 
 **Central tables added with reasons (BR-14, tech-lead approval requested at G2):** `core_tenants`, `core_db_clusters`, `core_tenant_databases`, `core_tenant_migration_runs`, `core_memberships`, plus the change to `users`. Reasons are in §2.1. **Platform jobs added:** none.
@@ -432,7 +452,7 @@ Items marked **⚑** change or narrow an AC's meaning and are flagged in the G2 
 | C-9 ⚑ | AC-2.1, AC-4.7, AC-16.2, BR-3, for the table `users` only | `users` exists in the central database too (D-6). A no-tenant read of `users` returns central staff/operator rows, which are central data, and never end users. All other tenant tables fail as in C-8. The guarantee "no tenant context, no tenant data" holds. The literal "fails" does not hold for this one name. |
 | C-10 ⚑ | AC-6.7 | Under ADR-0008 the binding is a context value. `db.Outside` on a tenant-bound context keeps the tenant pool. `r.Background` may keep it too (B11). The guaranteed outcome: work started outside the unit without re-entering `tenancy.Run` either runs against tenant A's own database or is refused. It never reaches another tenant's database or central tenant data. A goroutine started with the request context fails after the response, and work started from a context without the binding is refused. The AC-6.7 test asserts exactly this. |
 | C-11 ⚑ | AC-17.4 | The foreign session is dropped, so the request becomes a guest request and no tenant B data is read. On the fixture's account route, a guest gets `404`. Real storefront routes (CUS-01) choose between a login redirect and `404`. |
-| C-12 | AC-6.2 | Enforced by the JSON encoding of `tenancy.ID` (D-10, B22) |
+| C-12 | AC-6.2 | Enforced by the Core dispatcher (D-17) and its guard. The JSON encoding of `tenancy.ID` is a backstop (D-10, B22). |
 | C-13 | AC-2.4, AC-15.3, AC-23.3 | Unknown, pending, provisioning or purged tenant → `404` (`state-machines.md` §1.1). Known tenant whose database row is missing, not `ready`, unreachable or behind → neutral `503`. `Run` returns `ErrUnknownTenant` or `ErrNoTenantDatabase` respectively. |
 | C-14 | AC-3.6 | The `422` message is the framework's `model.Exists` message ("The selected parent id is invalid."). It is identical for another tenant's ID and an ID that exists nowhere. |
 | C-15 ⚑ | §7 budget ("one extra database round trip per unit of work") | Establishing the context costs at most one central round trip: tenant + membership in one query, zero when cached. The request transaction's `BEGIN`/`COMMIT` on the tenant pool is the cost of AC-3.7. It is counted separately and measured by the ADR-0006 load test. Tech lead to confirm. |
@@ -454,7 +474,7 @@ Items marked **⚑** change or narrow an AC's meaning and are flagged in the G2 
 | AC-1.1 | `TestRecordsCreatedInATenantAreStoredOnlyInItsDatabase` (create in A; count in A = 1, in B = 0, `schema.HasTable` false in central) | feature |
 | AC-1.4 | `TestCurrentTenantIsTheTenantOfTheUnit` | feature |
 | AC-1.5 | `TestNoTenantContextAnswersNone` (also asserts `None` ≠ every tenant ID, house included) | feature |
-| AC-1.6 | `TestEnteringAnotherTenantInsideAUnitFails` (`ErrTenantSwitch`; B's probe count unchanged) | feature |
+| AC-1.6 | `TestEnteringAnotherTenantInsideAUnitFails` (`ErrTenantSwitch`; B's probe count unchanged). The dispatch variant is under AC-6.2. | feature |
 | AC-2.1 | `TestReadingATenantTableWithoutATenantIsRefused` (`IsMissingTenant`, zero rows) | feature |
 | AC-2.2 | `TestWritingATenantTableWithoutATenantIsRefused` (A and B counts unchanged) | feature |
 | AC-2.3 | `TestUpdatingOrDeletingByIDWithoutATenantIsRefused` | feature |
@@ -499,10 +519,10 @@ Items marked **⚑** change or narrow an AC's meaning and are flagged in the G2 
 | AC | Test | Kind |
 |---|---|---|
 | AC-6.1 | `TestATenantJobSeesOnlyItsTenantsData` (`client.Attempt`; same probe IDs in A and B) | job |
-| AC-6.2 | `TestDispatchingATenantJobWithoutATenantFails` (`queuetest.New`: error, `AssertNothingPushed`) | feature |
+| AC-6.2 | `TestDispatchingATenantJobWithoutATenantFails` (`queuetest.New`: `tenancy.Dispatch` and `tenancy.Bulk` with a `None` job → `ErrNoTenant`, `AssertNothingPushed`; `workflowtest.New`: `tenancy.StartWorkflow` with `None` → `AssertNothingStarted`). `TestDispatchingForAnotherTenantInsideAUnitFails` (`ErrTenantSwitch`, nothing pushed). `TestTheIDEncodingRefusesNone` (backstop, B22). Guard: `dispatch_test.go` (§9). | feature + guard |
 | AC-6.3 | `TestATenantJobWithoutATenantFailsWithoutRunning`: a raw payload with `TenantID` 0 in `jobs`, `laraveltest.Queue("database")`, `queue:work --stop-when-empty`; failed with "no tenant"; `Handle` marker not written. Plus a unit test of `tenancy.Job(None)`. | job |
 | AC-6.4 | `TestAQueuedListenerSeesOnlyItsTenantsData` | job |
-| AC-6.5 | `TestEveryWorkflowStepRunsInItsTenantIncludingAfterAWait` (`workflowtest.Start`, `Resume`) | job |
+| AC-6.5 | `TestEveryWorkflowStepRunsInItsTenantIncludingAfterAWait` (`workflowtest.Start`, `Resume`). `TestStartWorkflowOnceKeysIncludeTheTenant` (the same key for A and B starts two runs). | job |
 | AC-6.7 | `TestBackgroundWorkWithoutReEnteringNeverReachesAnotherDatabase` (C-10: `r.Background`, `db.Outside`, a goroutine with `r` after the response, a context without the binding) | feature |
 | AC-23.6 | `TestAJobForAnUnreachableTenantFailsWithTheReasonWhileOthersRun` (`AssertFailedWith(tenancy.ErrUnavailable)`, B's job `AssertSucceeded`) | job |
 
@@ -620,6 +640,7 @@ The package is a standard Go test package. It uses `go/parser`, `go/ast` and `go
 | `modulemigrations_test.go` | Module migrations (ADR-0008 §9.3) | A module's `Register` calls `app.Migrations` |
 | `boundaries_test.go` | Module boundaries (ADR-0005 §8) | A Core package imports `app/modules/...`; a module imports another module's `internal/` or root package |
 | `houseflag_test.go` | House flag (AC-16.3) | `is_house` or `IsHouse` appears under `modules/` |
+| `dispatch_test.go` | Core dispatcher (AC-6.2, D-17) | <ul><li>Code outside the `tenancy` package and outside `_test.go` files calls `queue.Dispatch`, `queue.Bulk`, `queue.OnQueue`, `queue.From(...).Dispatch`/`Bulk`/`Chain`/`Batch`, `workflow.Start`, `workflow.StartOnce`, `workflow.OnQueue` or `workflow.Attribute(...)`, unless the file is in the guard's reasoned allow-list for platform (control-plane) dispatch. The allow-list is empty in F-001a.</li><li>A tenant job or workflow type does not implement `tenancy.Scoped`.</li></ul>Matching is by selector expression on the imported package path (`go.laravel.com/queue`, `go.laravel.com/workflow`), so an import alias does not escape it. A fixture directory with a direct `queue.Dispatch` must fail and name the file and line. This covers ADR-0009 Action item 12's dispatch bans; its job-option and storage bans wait for COR-29 and F-001b. |
 | `jobs_test.go` | Job registry (AC-6.6) | A job type (`jobs.All` values, types with `Handle(context.Context) error` in `jobs/`, `listeners/`, `modules/*/internal/{jobs,listeners}`) is neither tenant-scoped nor in `jobs.PlatformJobs` with a reason, or a tenant job has a `queue:"model"` field |
 | `coverage_test.go` | Coverage gate (AC-20.1, AC-20.2) | A table created by the production tenant set (applied to a tenant test database) is not named as `Table` or in `Also` of any `tenancytest.AssertIsolated` call in `_test.go` files. `Table` and `Also` must be string literals (Q-7 assumed: child tables count when named in `Also`). The fixture table is excluded. |
 | `gate_test.go` | Gate wiring (AC-20.3) | `scripts/verify.sh` lacks the guard or roles steps, or `ci.yml` lacks `go test ./...` or the `isolation-roles` job |
@@ -748,6 +769,8 @@ Every task is test-first. Each one ends with `scripts/verify.sh` green and is on
 | B1 fails (end users cannot load from the tenant database before the session) | Low / high | Fallback middleware (§11). Otherwise escalate to the product owner before T-17. |
 | B9 is harder than expected (test databases, transactions, service replacement) | Medium / high (every later feature's tests) | Spike first (T-3). Committed-mode fallback. Benchmark `NewTenant` against the 1 s target. |
 | B6 fails, so AC-3.7 narrows to per-action transactions | Medium / medium | C-3, plus a review checklist item |
+| A tenant job is dispatched around the Core dispatcher (by a direct call the guard misses, such as a function value, or by a queued listener) | Low / medium | AST guard on the package path, the `MarshalJSON` backstop (B22), and `tenancy.Job(None)` failing at execution (AC-6.3) |
+| ADR-0009 changes the dispatcher's signature before acceptance | Medium / low | F-001a uses only the signatures ADR-0009 §2.2 names. A change touches only `tenancy/dispatch.go` and the guard, because there are no module call sites yet. |
 | Undocumented framework behaviour changes on upgrade (beta) | Medium / high | The behaviour is covered by feature tests (D-14). Re-run spikes on upgrade (ADR-0008 consequences). |
 | Connection exhaustion in CI (parallel packages × test pools) | Medium / low | Pool sizes in §10, `max_connections=300`, committed mode only where needed |
 | Test-data leaks between tests (committed mode, `db.Outside`) | Medium / medium | `TRUNCATE` on cleanup and on set acquisition. The self-check fails on unexpected rows at acquisition. |
@@ -765,12 +788,12 @@ Every task is test-first. Each one ends with `scripts/verify.sh` green and is on
 
 | # | Question | For |
 |---|---|---|
-| OQ-1 | Approve D-3 (`tenancy.Central` captured handle, no named `central` connection). It amends ADR-0008 §3.4 and the guard wording. An ADR amendment is needed, which this stage could not write (no edits to `docs/architecture/` while ADR-0009 is in progress). | Tech lead |
-| OQ-2 | Approve D-6 (dual-homed `users`, identical columns) and C-9. `domain-model.md` §3.2 should record the rule. | Tech lead, then the product owner for C-9 |
-| OQ-3 | Approve C-3, C-8, C-10, C-11 and C-15, which narrow the wording of AC-3.7 (only if B6 fails), AC-2.x, AC-6.7, AC-17.4 and the round-trip budget | Product owner (C-3, C-8, C-10, C-11), tech lead (C-15) |
+| OQ-1 | Approve D-3 (`tenancy.Central` captured handle, no named `central` connection). It amends ADR-0008 §3.4 and the guard wording. An ADR amendment is needed, which this stage could not write (no edits to `docs/architecture/` while ADR-0009 is in progress). | Tech lead Approved by the product owner, 2026-12-03. |
+| OQ-2 | Approve D-6 (dual-homed `users`, identical columns) and C-9. `domain-model.md` §3.2 should record the rule. | Tech lead, then the product owner for C-9 Approved by the product owner, 2026-12-03. |
+| OQ-3 | Approve C-3, C-8, C-10, C-11 and C-15, which narrow the wording of AC-3.7 (only if B6 fails), AC-2.x, AC-6.7, AC-17.4 and the round-trip budget | Product owner (C-3, C-8, C-10, C-11), tech lead (C-15) Approved by the product owner, 2026-12-03. |
 | OQ-4 | Approve the new central tables (BR-14) and the empty platform-job allow-list | Tech lead |
 | OQ-5 | Make `isolation-roles` a required check, and require `CREATEROLE` for local `verify.sh` (with `--skip-roles` as the escape hatch) | Tech lead |
 | OQ-6 | ADR candidates for after ADR-0009: D-3, D-6, D-8 (realm default), D-10 (`tenancy.ID` encoding guard), D-11 (tenant test database set) | Tech lead |
 
 ## 16. Approval
-- [ ] Approved by the tech lead (set `status: approved`)
+- [x] Approved by the product owner on 2026-12-03 (G2), together with OQ-1 (D-3), OQ-2 (D-6, C-9) and OQ-3 (the clarifications C-3, C-8, C-10, C-11, C-15). OQ-4 to OQ-6 stay with the tech lead.

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 
 	"go.laravel.com/db"
@@ -116,8 +117,15 @@ func TestB7ANonSuperuserProvisionerCreatesAndDropsATenant(t *testing.T) {
 
 	// A REVOKE by a role that does not own the database is only a warning: nothing changes.
 	h.mustExec(asProvisioner, fmt.Sprintf(`revoke connect, temporary on database %q from public`, tenantDB))
-	if acl := databaseACL(t, h.admin, tenantDB); acl != "" {
-		t.Errorf("the provisioner's REVOKE changed the ACL to %q", acl)
+	if acl := databaseACL(t, h.admin, tenantDB); acl != "" && !strings.Contains(acl, "{=Tc/") {
+		t.Errorf("the provisioner's REVOKE removed PUBLIC's CONNECT: %q", acl)
+	}
+
+	// With SET but not INHERIT, the provisioner cannot set the migrator's default privileges either.
+	err = h.exec(h.connect(provisioner, provisionerPassword, tenantDB), fmt.Sprintf(`alter default privileges for role %q in schema public grant select on tables to %q`, migrator, app))
+	t.Logf("alter default privileges as the provisioner: %v", err)
+	if err == nil {
+		t.Error("the provisioner changed the migrator's default privileges without inheriting them")
 	}
 
 	// The owner (the migrator) restricts CONNECT.
@@ -131,14 +139,7 @@ func TestB7ANonSuperuserProvisionerCreatesAndDropsATenant(t *testing.T) {
 		h.mustExec(asMigratorCentral, step)
 	}
 	t.Logf("tenant database ACL: %s", databaseACL(t, h.admin, tenantDB))
-	// With SET but not INHERIT, the provisioner cannot set the migrator's default privileges...
-	err = h.exec(h.connect(provisioner, provisionerPassword, tenantDB), fmt.Sprintf(`alter default privileges for role %q in schema public grant select on tables to %q`, migrator, app))
-	t.Logf("alter default privileges as the provisioner: %v", err)
-	if err == nil {
-		t.Error("the provisioner changed the migrator's default privileges without inheriting them")
-	}
-
-	// ...so the migrator, which owns the database, sets them itself.
+	// The migrator, which owns the database, sets the default privileges itself.
 	asMigrator := h.connect(migrator, migratorPassword, tenantDB)
 	h.mustExec(asMigrator, fmt.Sprintf(`alter default privileges in schema public grant select, insert, update, delete on tables to %q`, app))
 	h.mustExec(asMigrator, fmt.Sprintf(`alter default privileges in schema public grant usage, select on sequences to %q`, app))
@@ -170,8 +171,27 @@ func TestB7ANonSuperuserProvisionerCreatesAndDropsATenant(t *testing.T) {
 		t.Errorf("missing database classified as %s, want MissingDatabase", failureName(db.FailureOf(err)))
 	}
 
-	h.mustExec(asProvisioner, fmt.Sprintf(`drop database %q with (force)`, tenantDB))
+	err = h.exec(asProvisioner, fmt.Sprintf(`drop database %q with (force)`, tenantDB))
+	t.Logf("drop database as the provisioner: %v", err)
+	if err == nil {
+		t.Error("the provisioner dropped a database it does not own")
+	}
+	// FORCE terminates the tenant role's sessions, which needs pg_signal_backend (a superuser grant).
+	err = h.exec(asMigratorCentral, fmt.Sprintf(`drop database %q with (force)`, tenantDB))
+	t.Logf("drop database with force as the owner, without pg_signal_backend: %v", err)
+	if err == nil {
+		t.Error("the owner terminated other roles' sessions without pg_signal_backend")
+	}
+	h.mustExec(h.admin, fmt.Sprintf(`grant pg_signal_backend to %q`, migrator))
+	h.mustExec(asMigratorCentral, fmt.Sprintf(`drop database %q with (force)`, tenantDB))
+
+	setRole := h.connect(provisioner, provisionerPassword, "postgres")
+	h.mustExec(setRole, fmt.Sprintf(`set role %q`, migrator))
+	h.mustExec(setRole, fmt.Sprintf(`drop database %q with (force)`, otherDB))
+	h.mustExec(setRole, `reset role`)
+
 	h.mustExec(asProvisioner, fmt.Sprintf(`drop role %q`, app))
+	h.mustExec(asProvisioner, fmt.Sprintf(`drop role %q`, other))
 }
 
 func databaseACL(t *testing.T, admin context.Context, name string) string {

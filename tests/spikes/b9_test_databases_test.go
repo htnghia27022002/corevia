@@ -3,8 +3,8 @@ package spikes_test
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"

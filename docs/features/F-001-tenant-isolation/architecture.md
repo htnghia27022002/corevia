@@ -719,16 +719,16 @@ Each spike is a small test in `tests/spikes/` (D-14), written first, and has one
 Every task is test-first. Each one ends with `scripts/verify.sh` green and is one commit. Spikes come first. Estimated size: S ≤ ½ day, M ≈ 1 day, L ≈ 2 days.
 
 **Phase 0: spikes (decide primary or fallback; §11)**
-- [ ] **T-1 (S)**: Spike B1: tenant-bound global middleware before the session; end-user `Find` from the tenant database; guest after a realm mismatch. (AC-17.4 basis)
-- [ ] **T-2 (S)**: Spike B5: `db.Migrator` on a `db.Open` pool: lock, table, `NoTransaction`, failure stop, `Status`, `Starting`. (AC-24.x basis)
-- [ ] **T-3 (M)**: Spike B9: extra test databases beside `RefreshDatabase`; `StatementSavepoints`; transaction per tenant; service replacement reaches requests, commands, attempts and workflows; `db.Outside`; concurrent client requests. (AC-21.x basis)
-- [ ] **T-4 (S)**: Spike B6: request transaction in a route-group middleware with Inertia rendering and rollback on ≥ 500. (AC-3.7 basis)
-- [ ] **T-5 (S)**: Spike B2: named connection in tests vs the captured central handle. (AC-23.9 basis)
-- [ ] **T-6 (S)**: Spike B3: encrypter, listener and logger on opened pools.
-- [ ] **T-7 (S)**: Spike B10: database session, cache, queue and failed-job stores under a tenant-bound context.
-- [ ] **T-8 (S)**: Spike B11: binding in `r.Background`, `laravel.Background`, `db.Outside`. (fixes the AC-6.7 expectation)
-- [ ] **T-9 (S)**: Spike B4 and B22: `queue:"model"` reload timing; zero-ID `MarshalJSON` refuses dispatch. (AC-6.2 basis)
-- [ ] **T-10 (S)**: Spike B7 (partial): non-superuser provisioning SQL and connect-refusal classification. (AC-4.4, AC-4.8 basis)
+- [x] **T-1 (S)**: Spike B1: tenant-bound global middleware before the session; end-user `Find` from the tenant database; guest after a realm mismatch. (AC-17.4 basis)
+- [x] **T-2 (S)**: Spike B5: `db.Migrator` on a `db.Open` pool: lock, table, `NoTransaction`, failure stop, `Status`, `Starting`. (AC-24.x basis)
+- [x] **T-3 (M)**: Spike B9: extra test databases beside `RefreshDatabase`; `StatementSavepoints`; transaction per tenant; service replacement reaches requests, commands, attempts and workflows; `db.Outside`; concurrent client requests. (AC-21.x basis)
+- [x] **T-4 (S)**: Spike B6: request transaction in a route-group middleware with Inertia rendering and rollback on ≥ 500. (AC-3.7 basis)
+- [x] **T-5 (S)**: Spike B2: named connection in tests vs the captured central handle. (AC-23.9 basis)
+- [x] **T-6 (S)**: Spike B3: encrypter, listener and logger on opened pools.
+- [x] **T-7 (S)**: Spike B10: database session, cache, queue and failed-job stores under a tenant-bound context.
+- [x] **T-8 (S)**: Spike B11: binding in `r.Background`, `laravel.Background`, `db.Outside`. (fixes the AC-6.7 expectation)
+- [x] **T-9 (S)**: Spike B4 and B22: `queue:"model"` reload timing; zero-ID `MarshalJSON` refuses dispatch. (AC-6.2 basis)
+- [x] **T-10 (S)**: Spike B7 (partial): non-superuser provisioning SQL and connect-refusal classification. (AC-4.4, AC-4.8 basis)
 
 **Phase 1: data and core**
 - [ ] **T-11 (M)**: Central registry migrations (§2.3), models (§2.2), factories, `CentralTables` and `DualHomed`, `users.kind`, `models.Users` provider registered in bootstrap. (AC-17.8; prepares AC-18.5)

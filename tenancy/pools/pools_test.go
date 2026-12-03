@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"go.laravel.com/config"
+	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
 
 	"app/database/factories"
 	"app/models"
@@ -359,4 +361,39 @@ func (r *recorder) all() []string {
 	defer r.mu.Unlock()
 
 	return append([]string(nil), r.lines...)
+}
+
+type secretRow struct {
+	ID     int64                   `json:"id"`
+	Secret crypt.Encrypted[string] `json:"-"`
+}
+
+func (secretRow) TableName() string { return "lease_secrets" }
+
+// B3, DV-4: an opened pool needs the application's encrypter for encrypted fields.
+func TestLeasesCarryTheApplicationsEncrypter(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	registry := registryFor(t, client, func(cfg *pools.Config) { cfg.MaxConnections = 1 })
+	tenant := tenantOn(t, client, testDatabase(t, ctx), "local")
+	lease := acquire(t, ctx, registry, tenant)
+	defer lease.Release()
+	inTenant := lease.DB.Context(ctx)
+	if _, err := db.Exec(inTenant, "create temporary table lease_secrets (id bigserial primary key, secret text not null)"); err != nil {
+		t.Fatal(err)
+	}
+
+	saved := secretRow{Secret: crypt.Encrypted[string]{Value: "s3cret"}}
+	if err := model.Create(inTenant, &saved); err != nil {
+		t.Fatalf("writing an encrypted field through a lease: %v", err)
+	}
+
+	found, err := model.Find[secretRow](inTenant, saved.ID)
+	if err != nil || found.Secret.Value != "s3cret" {
+		t.Errorf("round trip = %q, %v", found.Secret.Value, err)
+	}
+	stored, err := db.SelectOne[string](inTenant, "select secret from lease_secrets where id = ?", saved.ID)
+	if err != nil || strings.Contains(stored, "s3cret") {
+		t.Errorf("stored %q, %v; want ciphertext", stored, err)
+	}
 }

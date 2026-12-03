@@ -25,8 +25,8 @@ updated: 2026-12-03
 | T-11 | done | `database/migrations/2026_12_04_1000xx_*.go` (6), `database/migrations/central.go`, `models/tenant.go`, `models/membership.go`, `models/user.go`, `models/users.go`, `database/factories/tenant.go`, `database/seeders/seeders.go`, `bootstrap/app.go` | AC-17.8: `TestADuplicateStaffEmailIsRefused`. Also `TestCentralUsersAreStaffByDefaultAndNeverEndUsers` (`users_kind_check`) and `TestDeactivatedUsersAreNeitherFoundNorLoggedIn` (provider). Spike B1's stand-in tenant `users` table gained `kind` and `deactivated_at` (rule D-6). |
 | T-12 | done | `database/migrations/tenant/tenant.go`, `database/migrations/tenant/2026_12_04_200000_create_users_table.go`, `bootstrap/app.go` (`TenantMigrations()`, services wiring), `services/services.go` | `TestTheTenantSetReachesServicesAndStaysOutOfTheCentralSet` (set reaches `services.From(ctx)`, `Required` in the set, no name in the central set, timestamp format). The AC-17.1/17.2 behaviour is proven once tenant databases exist (T-15, T-17). The tenant `users` columns are in the central table's physical order (D-6). |
 | T-13 | done | `tenancy/tenancy.go`, `tenancy/pools/pools.go`, `tenancy/pools/errors.go`, `services/services.go` (`TenantPools`), `models/tenant.go` (`TenantDatabase.Tenant`), `database/factories/tenant.go` (`DBCluster`, `TenantDatabase`); tests `tenancy/tenancy_test.go`, `tenancy/pools/resolve_test.go` | Unit tests of the binding with a stub `Source`: `TestTheIDEncodingRefusesNone` (D-10, AC-6.2 backstop), `TestRunBindsTheTenantAndReleasesTheLease` (AC-1.4), `TestRunRefusesNoneWithoutAcquiring` (AC-1.5), `TestRunRefusesAnotherTenantInsideAUnitButReentersTheSameOne` (AC-1.6), `TestCentralReachesTheDatabaseTheUnitWasEnteredFrom` (AC-2.5), `TestCurrentRereadsAStaleRegistryEntry` (AC-23.9), `TestIsMissingTenantRecognisesOnlyAnUndefinedTable` (C-8), `TestSentinelErrorsCarryNeutralStatuses`; `TestResolveAppliesItsGatesInOrder` (every gate and status, C-13). The AC-named feature tests on real tenant databases are in T-15. Deviations DV-6, DV-7. |
-| T-14 | done | `tenancy/pools/registry.go`, `tenancy/pools/credentials.go`, `services/services.go` (env settings), `.env.example`; tests `tenancy/pools/pools_test.go`, `tenancy/pools/credentials_test.go`, `tests/feature/services_test.go` | Real connections to the local server: lease of the tenant database; warm path reuses the pool with no registry read until `RegistryTTL` (AC-14.x basis); unreachable database → neutral `ErrUnavailable` while another tenant works (AC-23.5 mechanism); idle and LRU eviction never closes a leased pool (D-9); 20 concurrent cold acquires share one pool (`-race`); `derived:v1` logs in as a role created with `DerivedPassword`; `local` refused in production, `sm:` and unknown forms refused; no error text, `%+v`/`%#v` rendering or log line holds `postgres://`, `user:password@`, the derived password, the key or the missing database's name. DV-4 applied (`slog.Default()` logger, no listener, encrypter wrapped per `Acquire`). Deviation DV-8. |
-| T-15 | in progress | | Wave 1 |
+| T-14 | done | `tenancy/pools/registry.go`, `tenancy/pools/credentials.go`, `services/services.go` (env settings), `.env.example`; tests `tenancy/pools/pools_test.go`, `tenancy/pools/credentials_test.go`, `tests/feature/services_test.go` | Real connections to the local server: lease of the tenant database; warm path reuses the pool with no registry read until `RegistryTTL` (AC-14.x basis); unreachable database → neutral `ErrUnavailable` while another tenant works (AC-23.5 mechanism); idle and LRU eviction never closes a leased pool (D-9); 20 concurrent cold acquires share one pool (`-race`); `derived:v1` logs in as a role created with `DerivedPassword`; `local` refused in production, `sm:` and unknown forms refused; no error text, `%+v`/`%#v` rendering or log line holds `postgres://`, `user:password@`, the derived password, the key or the missing database's name. DV-4 applied (`slog.Default()` logger, no listener, encrypter wrapped per `Acquire`; `TestLeasesCarryTheApplicationsEncrypter`, added in T-15). The race detector later found a read of the cached row outside the lock; fixed in its own commit (the reference and the pool/tenant snapshot are now taken together under the lock). Deviation DV-8. |
+| T-15 | done | `tenancy/tenancytest/tenancytest.go`, `tenancy/tenancytest/databases.go`, `tenancy/tenancytest/selfcheck.go`, `tenancy/tenancytest/fixture/fixture.go` (probe table and model only); tests `tests/feature/tenancytest_test.go`, `tests/feature/tenancy_context_test.go` | AC tests as in §8: AC-1.1 `TestRecordsCreatedInATenantAreStoredOnlyInItsDatabase`, AC-1.4 `TestCurrentTenantIsTheTenantOfTheUnit`, AC-1.5 `TestNoTenantContextAnswersNone`, AC-1.6 `TestEnteringAnotherTenantInsideAUnitFails`, AC-2.1 `TestReadingATenantTableWithoutATenantIsRefused`, AC-2.2 `TestWritingATenantTableWithoutATenantIsRefused`, AC-2.3 `TestUpdatingOrDeletingByIDWithoutATenantIsRefused`, AC-2.5 `TestPlatformCodeReadsTheRegistryWithoutATenant`, AC-4.1 `TestRawReadsInTenantBSeeNoneOfTenantAsRows`, AC-4.2 `TestRawWritesInTenantBLandOnlyInTenantB`, AC-4.3 `TestRawUpdateOrDeleteByTenantAsIDLeavesTenantAUnchanged`, AC-4.7 `TestRawStatementWithoutATenantFails`, AC-23.1 `TestEachTenantReadsAndWritesOnlyItsOwnDatabase`, AC-23.8 `TestCentralTablesAreNotReachableThroughTheTenantBinding`, AC-23.9 `TestCurrentReturnsOnlyTheContextsTenant`; AC-21.1 `TestNewTenantCreatesAnActiveRegistryEntry`, AC-21.2 `TestTwoTenantsHaveDifferentIDsAndSlugs`, AC-21.3 `TestNewTenantCanBeTheHouseTenant`, AC-21.5 `TestNoTenantCreatedForTestsEqualsNone`, AC-21.6 `TestANewTenantHasAnEmptyDatabaseAtTheCurrentSchema`, AC-21.7 `TestTwoTenantsPointToTwoDatabases`, AC-4.6 `TestTheSelfCheckFailsWhenTwoTenantsShareADatabase` and `TestTheSelfCheckFailsWhenATenantDatabaseHasCentralTables` (recorder `testing.TB`). Also: `TestAPassingSelfCheckReportsNothing`, `TestAFifthTenantWithADatabaseFailsTheTest` (C-4), `TestTenantOptionsReachTheRegistryGates`, `TestTenantTestTransactionsRollBackAfterEachTest`, `TestCommittedModeUsesRealPoolsAndTruncatesAtCleanup` (D-12), `TestScratchDatabasesAreEmptyAndDroppedAtCleanup`, `TestAfterCommitWorkRunsInATenantTestTransaction` (DV-1), `TestConcurrentUnitsShareATenantTestTransaction` (DV-2). DV-1 and DV-2 are mutation-checked (each test fails without them). AC-21.4 (production refusal) is implemented in `NewTenant` but tested with `tenants:demo` in T-26, as §8 plans. Deviation DV-9. |
 | T-16 … T-32 | not started | | Later waves |
 
 ## Spike results (architecture.md §11)
@@ -142,30 +142,68 @@ Every change from `architecture.md` and why. None changes an approved decision o
   - `CreateDatabase` must verify the result in `pg_database.datacl`, because a non-owner `REVOKE` fails silently.
   - Locally, the `postgres` superuser covers all of this unchanged.
 
+- **DV-6 (T-13, §4.1, realises DV-2): how `Run` binds a test transaction and re-enters a tenant.**
+  - `Lease.DB` is a `*db.DB`, so the fake `Source` cannot apply `db.Concurrent` (a context function). `Run` applies it on **first entry when the lease is a transaction** (tests only; production leases are pools, where it would be a no-op anyway).
+  - On **same-tenant re-entry**, `Run` passes the unit's captured central handle to `Acquire`, because `db.From(ctx)` is the tenant database by then and `Resolve` must read the central registry. It opens no new branch, so a re-entry inside an open savepoint on the same goroutine fails with `db.ErrSavepointOpen` (parity with `RefreshDatabase`, as recorded in B11) instead of deadlocking.
+- **DV-7 (T-13, §3.2, §4.1): small shape choices in the `tenancy` core.**
+  - `Current` trusts the registry entry read when the unit began for 30 s, measured with `date.Now` from the unit's start, and re-reads it through `Central` afterwards. 30 s is a package constant equal to the `TENANT_REGISTRY_TTL` default, because `pools.Source` does not expose its configuration.
+  - The four registry errors (`ErrUnknownTenant`, `ErrNoTenantDatabase`, `ErrUnavailable`, `ErrSchemaBehind`) are defined in `pools`, because `Resolve` returns them and `pools` cannot import `tenancy` (import direction §3.1). `tenancy` re-exports the same values, so `errors.Is` works with either name. A failure with a cause keeps it in an unexported field and has no `Unwrap`, so the debug error page cannot show it either.
+  - Statuses and messages: `ErrNoTenant` 404 "No tenant is established."; `ErrUnknownTenant` 404 "Not Found" (the framework's own 404 text); `ErrTenantSwitch` 500; the three 503s "Service temporarily unavailable.".
+- **DV-8 (T-14, §3.3): `Registry` details the design leaves open.**
+  - Two methods beyond `Acquire`: `Config()` (the `tenancytest` fake applies the same gates with the same settings) and `Close()` (committed-mode cleanup).
+  - The cluster's pooler endpoint is used when both `pooler_host` and `pooler_port` are set (ADR-0008 §7.3).
+  - The ping has a 5 s timeout. `db.Open` failures keep no cause, because that error may quote the URL. Ping failures keep the driver's connect error, which names the user and database but never the password (B7).
+  - A stale row that still names the same location (host, port, pooler, options, database, role, secret form) keeps the open pool. A tenant whose location changed gets a new pool, and the old one is retired and closed at its last release.
+  - `local` uses the user and password of `DATABASE_URL`, not the row's `role`.
+  - `IdleTimeout` (60 s) and `MaxLifetime` (30 min) are fixed in `services.New`, as §3.3 states them. `APP_ENV` falls back to `production`, so the `local` form fails closed when it is unset.
+  - `TENANT_MIGRATOR_*` and `TENANT_PROVISIONER_URL` are not read yet. T-24 and T-26, which use them, add them to `services.New` and `.env.example`.
+- **DV-9 (T-15, §3.1, D-11, D-12): `tenancytest` shape.**
+  - Signatures: `NewTenant(t, client, options...) models.Tenant`, `Context(t, client, tenant) context.Context`, `Committed(t, client)` (takes `t` like the others, for its cleanup and failures; call it before `NewTenant`), `ScratchDatabases(t, client, n) []string`, and an exported `SelfCheck(t, client)`, so the AC-4.6 tests can run it with a recording `testing.TB`. Options: `House`, `WithStatus(status)`, `Unreachable`, `Behind`, `WithoutDatabase`.
+  - `tenancytest/fixture` exists now with only `Probe` and its `isolation_probes` migration, because the context tests need a tenant-owned table that is not dual-homed (C-9). `tenancytest` **always** applies `fixture.Migrations` after the tenant set, so the database set never flips between rebuilds when only some tests use the fixture. Consequence for T-16: `fixture` must not import `tenancytest`.
+  - Tenants made with `Unreachable`, `Behind` or `WithoutDatabase` use no test database (their rows name `<central>_unreachable_<id>` / `<central>_behind_<id>`), so they do not count towards the cap of 4.
+  - The self-check skips tenants whose current registry status is not enterable (read fresh), since `Run` refuses them by design. Purged and provisioning tenants still get a database (AC-15.3 needs one).
+  - Set acquisition truncates rows that a crashed committed-mode run left behind, instead of failing (risk table, §14).
+  - Registry rows: cluster `tenancytest-local` (host and port of the test `DATABASE_URL`), `secret_ref = local`, `role = local`, `schema_version` = the newest migration of the production tenant set (the fixture migration does not count).
+
+## Spikes superseded by real tests (D-14)
+Left in place for the final D-14 cleanup.
+- `b3_opened_pool_test.go` (B3): superseded by `TestLeasesCarryTheApplicationsEncrypter` and the logger assertion in `TestNoErrorOrLogLineContainsCredentialsOrTheURL` (`tenancy/pools/pools_test.go`).
+- `b9_test_databases_test.go`: `TestB9TenantTestTransactionsMustBeAsCommitted` is superseded by `TestAfterCommitWorkRunsInATenantTestTransaction`. `TestB9ConcurrentRequestsInOneTest` is superseded for units by `TestConcurrentUnitsShareATenantTestTransaction`; the request form comes with T-16/T-22. `TestB9TenantTransactionsAreReachedByEveryEntryPoint` stays until T-16 to T-20 cover each entry point, and `TestB9OutsideStays…` until T-18 (AC-6.7).
+- `b2_central_handle_test.go`: the captured-handle mechanism is covered for direct `Run` by `TestCentralReachesTheDatabaseTheUnitWasEnteredFrom` and `TestPlatformCodeReadsTheRegistryWithoutATenant`. The entry-point forms stay until T-16 to T-20. `TestB2NamedCentralConnectionIsOutsideTheTestTransaction` is evidence for D-3 only and is deleted at D-14.
+- `b5_migrator_test.go` stays until T-24. `b1_session_binding_test.go` stays until T-17 (its stand-in `users` table now has the D-6 columns). The others are untouched.
+
 ## Notes for later tasks
 - **Roles in CI.**
   - Only T-10 (B7) needs non-superuser roles. Its spike is behind build tag `roles` and needs a superuser `DATABASE_URL` to create the roles. T-31 promotes it into `tests/roles` with `scripts/ci/roles.sql`.
   - All other spikes need only `CREATEDB` for their scratch databases, as `RefreshDatabase` already does. The CI `verify` job's `postgres` superuser covers that.
 - **Spike database names** are `<central test database>_<suffix>`, dropped at test cleanup, so parallel test binaries never collide. Spike roles are `<central test database>_<name>`.
 - **D-14.** The spike tests stay in `tests/spikes/` as guards of the framework behaviour that the design relies on, until each is promoted into the feature test named in the test plan (T-13 to T-22, T-31) or deleted before review. Pure experiments (two `zz_debug_test.go` diagnostics) were deleted after their results were recorded above.
+- **For T-16 to T-23 (wave 2).**
+  - Ready: `tenancy.Run`, `FromContext`, `Current`, `Central`, `IsMissingTenant`, `ID`/`None`, the six sentinel errors, `pools.Source`/`Lease`/`Resolve`/`Registry`/`DerivedPassword`, `services.TenantPools`/`TenantMigrations`, `tenancytest` as in DV-9, `fixture.Probe`/`fixture.Table`/`fixture.Migrations`.
+  - Not built yet: `tenancytest.Staff`, `EndUser`, `ActingAsStaff` (T-17), `AssertIsolated` (T-21), the `fixture.Option` with routes, handlers, job, listener, workflow and command (T-16 onward), `tenancy.EnsureNotProduction` (T-26; `NewTenant` checks `APP_ENV` inline until then).
+  - `RenderError` (T-16) and `tenancy.Job` (T-18) should classify a query on a pool the registry has closed (`sql: database is closed`) as `ErrUnavailable`, as DV-3 asks. `Acquire` itself already returns `ErrUnavailable` for every open or ping failure.
+  - In transaction mode each unit entered from outside a tenant is its own `db.Concurrent` branch. A `Scope` request transaction is a savepoint on the tenant test transaction, so concurrent requests take turns (DV-2, DV-6).
+  - `models.Users.FindForLogin` looks up by email only. Centrally, an operator and a staff identity may share an email (per-kind uniqueness), so the login flows (ADM-01, COR-03) must pass the expected kind, as ADR-0007 C5 already plans.
+  - `go test ./...` now builds four tenant test databases per test binary that uses `tenancytest` (`<central test database>_t1` … `_t4`), about 0.5 s on the first run, then reused. A warm `NewTenant` takes about 10 ms.
 - **Time.** The ten spikes took about 1.5 hours of agent time, against the plan's estimate of about 5.5 developer-days.
 
 ## Verification
-Summary of the last `scripts/verify.sh` run:
+Summary of the last `scripts/verify.sh` run (after T-15):
 ```
-scripts/verify.sh (full: Go and frontend), 2026-12-03, exit 0, 16.7 s
+scripts/verify.sh (full: Go and frontend), 2026-12-03, exit 0, 10 s
 ==> gofmt / go vet / go build        ok
 ==> go test
-ok   app/tests/feature   0.241s
-ok   app/tests/spikes    4.962s
+ok   app/tenancy          0.300s
+ok   app/tenancy/pools    0.552s
+ok   app/tests/feature    1.397s
+ok   app/tests/spikes     4.552s
 ==> frontend types / lint/format / build   ok
 All checks passed.
 
-Also run: go test -count=1 -race ./tests/spikes/            ok
-          go test -count=1 -race -tags roles ./tests/spikes/  ok (includes B7)
-          go vet -tags roles ./tests/spikes/                  ok
+Also run: go test -count=1 -race ./tenancy/... ./tests/feature ./tests/spikes   ok
+          go vet -tags roles ./tests/spikes/                                    ok
 ```
 
 ## Handoff to QA
-- How to run it / sample data: not yet. Only the spikes (T-1 to T-10) are done. `go test -race ./tests/spikes/` and `go test -tags roles ./tests/spikes/ -run B7` (the latter needs a superuser `DATABASE_URL`).
+- How to run it / sample data: not yet. The spikes (T-1 to T-10) and wave 1 (T-11 to T-15: registry, tenant set, `tenancy` core, pool registry, `tenancytest`) are done; `go test -race ./tenancy/... ./tests/feature` covers them. `go test -race ./tests/spikes/` and `go test -tags roles ./tests/spikes/ -run B7` (the latter needs a superuser `DATABASE_URL`).
 - Risky areas QA should focus on: not yet applicable.

@@ -37,6 +37,7 @@ var Option laraveltest.Option = laraveltest.OptionFunc(func(t testing.TB, option
 
 		return nil
 	}
+	options.Workflows = append(options.Workflows, ProbeFlow{})
 	options.Middleware = func(m *laravel.Middleware, cfg *config.Config) {
 		middleware(m, cfg)
 		m.Global.Prepend(tenancy.ResolveHost{Lookup: lookupTenantHost})

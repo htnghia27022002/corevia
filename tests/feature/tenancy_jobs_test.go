@@ -12,6 +12,8 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
 	"go.laravel.com/queuetest"
+	"go.laravel.com/workflow"
+	"go.laravel.com/workflowtest"
 
 	"app/models"
 	"app/tenancy"
@@ -232,5 +234,87 @@ func TestAJobForAnUnreachableTenantFailsWithTheReasonWhileOthersRun(t *testing.T
 	}
 	if n := probeCount(t, tenancytest.Context(t, client, b)); n != 1 {
 		t.Errorf("B has %d probes, want 1", n)
+	}
+}
+
+// AC-6.2 (workflows)
+func TestStartingATenantWorkflowWithoutItsTenantFails(t *testing.T) {
+	client := tests.New(t, fixture.Option)
+	a := tenancytest.NewTenant(t, client)
+	b := tenancytest.NewTenant(t, client)
+	started := workflowtest.New(client)
+	ctx, inA := client.Context(), tenancytest.Context(t, client, a)
+
+	if _, err := tenancy.StartWorkflow(ctx, fixture.ProbeFlow{}); !errors.Is(err, tenancy.ErrNoTenant) {
+		t.Errorf("StartWorkflow without a tenant = %v, want ErrNoTenant", err)
+	}
+	if _, err := tenancy.StartWorkflowOnce(ctx, "nightly", fixture.ProbeFlow{}); !errors.Is(err, tenancy.ErrNoTenant) {
+		t.Errorf("StartWorkflowOnce without a tenant = %v, want ErrNoTenant", err)
+	}
+	if _, err := tenancy.StartWorkflow(inA, fixture.ProbeFlow{TenantID: tenancy.ID(b.ID)}); !errors.Is(err, tenancy.ErrTenantSwitch) {
+		t.Errorf("StartWorkflow for B inside A = %v, want ErrTenantSwitch", err)
+	}
+	started.AssertNothingStarted()
+
+	if _, err := tenancy.StartWorkflow(inA, fixture.ProbeFlow{TenantID: tenancy.ID(a.ID)}); err != nil {
+		t.Fatal(err)
+	}
+	starts := started.Starts()
+	if len(starts) != 1 || starts[0].Attributes["tenant"] != tenancy.ID(a.ID).String() {
+		t.Errorf("starts = %+v, want one run labelled with tenant A", starts)
+	}
+}
+
+// AC-6.5
+func TestEveryWorkflowStepRunsInItsTenantIncludingAfterAWait(t *testing.T) {
+	client := tests.New(t, fixture.Option)
+	a := tenancytest.NewTenant(t, client)
+	b := tenancytest.NewTenant(t, client)
+	inA, inB := tenancytest.Context(t, client, a), tenancytest.Context(t, client, b)
+	first := createProbe(t, inA, "a-1")
+	createProbeWithID(t, inB, first.ID, "b-1")
+	createProbeWithID(t, inB, first.ID+1, "b-2")
+	id := tenancy.ID(a.ID)
+
+	run := workflowtest.Start(client, fixture.ProbeFlow{TenantID: id})
+	run.AssertStepRan("before the wait").AssertWaitingFor(fixture.ProbeFlowToken(id))
+	createProbe(t, inA, "a-2")
+	run.Resume(fixture.ProbeFlowToken(id), "go").AssertCompleted()
+
+	for slug, want := range map[string]string{"flow-before": "saw 1", "flow-after": "saw 3"} {
+		if probe, ok := probeBySlug(t, inA, slug); !ok || probe.Name != want {
+			t.Errorf("A's %s probe = %+v, %v; want %q", slug, probe, ok, want)
+		}
+	}
+	if n := probeCount(t, inB); n != 2 {
+		t.Errorf("B has %d probes, want 2", n)
+	}
+}
+
+// AC-6.5
+func TestStartWorkflowOnceKeysIncludeTheTenant(t *testing.T) {
+	client := tests.New(t, fixture.Option)
+	a := tenancytest.NewTenant(t, client)
+	b := tenancytest.NewTenant(t, client)
+	ctx := client.Context()
+
+	forA, err := tenancy.StartWorkflowOnce(ctx, "nightly", fixture.ProbeFlow{TenantID: tenancy.ID(a.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := tenancy.StartWorkflowOnce(ctx, "nightly", fixture.ProbeFlow{TenantID: tenancy.ID(a.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	forB, err := tenancy.StartWorkflowOnce(ctx, "nightly", fixture.ProbeFlow{TenantID: tenancy.ID(b.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if forA.Outcome != workflow.StartedNew || forB.Outcome != workflow.StartedNew || forA.ID == forB.ID {
+		t.Errorf("A's start = %+v, B's start = %+v; want two new runs", forA, forB)
+	}
+	if again.Outcome != workflow.StartedExisting || again.ID != forA.ID {
+		t.Errorf("A's second start = %+v, want A's existing run %s", again, forA.ID)
 	}
 }

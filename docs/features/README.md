@@ -16,4 +16,4 @@ Each file's status lives in its `status:` frontmatter field. `/feature F-NNN` re
 
 | ID | Feature | Stage | Status |
 |---|---|---|---|
-| _(none yet)_ | | | |
+| [F-001](F-001-tenant-isolation/) | Tenant model and data isolation (catalogue COR-01) | 1. Requirements | in progress |

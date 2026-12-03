@@ -1,8 +1,8 @@
-# Product vision (draft)
+# Corevia: product vision (draft)
 
 > Draft. The product owner still has to approve it. The full list of candidate features is in `feature-catalog.md`, which is also waiting for approval.
 >
-> **Naming.** "Ecom" is now only the repository name. The product is no longer an online store, and it needs its own name before the platform domain, the marketing site and the operator console are branded (Q28 in `feature-catalog.md`). The repository can stay `ecom`.
+> **Naming.** The product is called **Corevia** (decided 2026-12-03, Q28). "Ecom" is only the repository's code name. The product name lives in configuration and branding, never in code identifiers, because tenants show their own brand (white-label). See the domain map in ADR-0007.
 
 ## Goal
 

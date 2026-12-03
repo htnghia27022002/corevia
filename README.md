@@ -1,6 +1,6 @@
-# Ecom
+# Corevia
 
-An online store built with [Laravel Go](https://laravel.com/go) (beta), Inertia, React, TypeScript and Tailwind, on PostgreSQL.
+Corevia (code name `ecom`) is a multi-tenant, modular business SaaS platform: Commerce, CMS, Learning and Assessment first, then CRM, TMS and Ticketing. It is built with [Laravel Go](https://laravel.com/go) (beta), Inertia, React, TypeScript and Tailwind, on PostgreSQL.
 
 ## Requirements
 

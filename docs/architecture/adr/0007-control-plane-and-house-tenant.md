@@ -295,6 +295,28 @@ The signup surface is **separate from the operator console**: a different host, 
 | `RegisterSignup`, `core_signups`, signup routes | Not built (routes named in §5.5) | — | Built (SIGN-02 to SIGN-07) |
 | Marketing site | House tenant's CMS on `www.` (COR-25), with the apex redirect | Unchanged | Links to `/pricing` and `/signup` |
 
+### Domain map (proposed, pending registration)
+
+The product name is **Corevia** (Q28). The domains below still need an availability and trademark check before registration. Until they are registered, staging uses a placeholder domain.
+
+| Host | Role |
+|---|---|
+| `corevia.com` | Redirects permanently to `www.` |
+| `www.corevia.com` | Marketing site (house tenant CMS), plus the Core `/pricing` and `/signup` routes (§5.5) |
+| `admin.corevia.com` | Operator console (control plane) |
+| `app.corevia.com/t/{tenant}` | Tenant back office |
+| `api.corevia.com` | Public API and billing/payment webhooks |
+| `{tenant}.<storefront-domain>` | Tenant storefronts and learner areas, on a **separate registrable domain**, for example `corevia.site` or `coreviasite.com` |
+| `shop.client.example` | A tenant's custom domain, CNAME to the storefront domain |
+| `corevia.vn` | Registered defensively for local trust; redirects to `corevia.com` (or serves a localised marketing site later) |
+
+Why tenant storefronts live on a separate registrable domain (the same pattern as `github.io` next to `github.com`):
+- **Cookie isolation.** Cookies for `admin.` and `app.` can never be sent to, or set by, pages whose content tenants control.
+- **Phishing.** A malicious tenant cannot host look-alike pages under the platform's own domain.
+- **TLS.** The storefront domain gets its own wildcard certificate, independent from the platform hosts.
+
+Consequence for ADR-0004 §3: storefront host resolution matches `{tenant}.<storefront-domain>` and custom domains. The platform hosts on `corevia.com` are matched first and are never tenant hosts. The reserved-subdomain list still applies to the storefront domain.
+
 ## Options considered
 
 ### Option A: A super admin that edits every tenant's data directly, through an RLS bypass
@@ -416,7 +438,7 @@ The control plane is Platform Core code on its own host, with stricter session r
 
 ## Open decisions for the product owner
 
-1. Approve the central control-plane host (`admin.<platform-domain>`). This depends on Q28 (platform domain).
+1. Name decided: Corevia. Still open: check availability, then register `corevia.com`, `corevia.vn` and a separate storefront domain (see "Domain map").
 2. Operator MFA in the MVP: decided (COR-03). Still open: approve a TOTP library, or accept the email-code fallback (C1).
 3. Approve the house tenant and its first uses: marketing site (CMS) and onboarding academy (Learning) from the MVP modules, and support (Ticketing) and sales (CRM) from R3.
 4. Q35: impersonation consent defaults (`reason_only` for standard plans, `approval_required` for enterprise and silo tenants), read-only by default, 60 minutes default and 4 hours maximum.

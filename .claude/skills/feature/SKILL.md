@@ -1,6 +1,6 @@
 ---
 name: feature
-description: Orchestrates the ecom delivery workflow (requirements → architecture → development → review → QA) for one feature. Use when the user runs /feature, asks to start a new feature, or asks to continue or advance a feature (e.g. "continue F-002", "next stage", in any language). Creates the feature folder, detects the current stage from the docs' status fields, dispatches the right role subagent, and stops at human approval gates.
+description: Orchestrates the Corevia delivery workflow (requirements → architecture → development → review → QA) for one feature. Use when the user runs /feature, asks to start a new feature, or asks to continue or advance a feature (e.g. "continue F-002", "next stage", in any language). Creates the feature folder, detects the current stage from the docs' status fields, dispatches the right role subagent, and stops at human approval gates.
 argument-hint: "<feature idea> | F-NNN [approve]"
 ---
 

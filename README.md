@@ -1,6 +1,6 @@
 # Corevia
 
-Corevia (code name `ecom`) is a multi-tenant, modular business SaaS platform: Commerce, CMS, Learning and Assessment first, then CRM, TMS and Ticketing. It is built with [Laravel Go](https://laravel.com/go) (beta), Inertia, React, TypeScript and Tailwind, on PostgreSQL.
+Corevia is a multi-tenant, modular business SaaS platform: Commerce, CMS, Learning and Assessment first, then CRM, TMS and Ticketing. It is built with [Laravel Go](https://laravel.com/go) (beta), Inertia, React, TypeScript and Tailwind, on PostgreSQL.
 
 ## Requirements
 
@@ -18,7 +18,7 @@ npm run dev             # server + queue worker + Vite (or: laravel dev)
 
 Open http://127.0.0.1:8000. Run console commands with `go run . <command>`, for example `go run . route:list`.
 
-`DATABASE_URL` in `.env` defaults to `postgres://postgres:postgres@127.0.0.1/ecom`.
+`DATABASE_URL` in `.env` defaults to `postgres://postgres:postgres@127.0.0.1/corevia`.
 
 ## Quality gate
 

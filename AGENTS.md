@@ -1,6 +1,6 @@
-# Corevia (code name `ecom`) — Laravel for Go Application
+# Corevia — Laravel for Go Application
 
-This repository (code name `ecom`) is **Corevia**, a multi-tenant, modular business SaaS platform. Never hard-code the product name in code identifiers; it comes from configuration (`APP_NAME`) and tenant branding. Its first modules are Commerce, CMS, Learning and Assessment; CRM, TMS and Ticketing come later. It is a full-stack Laravel for Go application with an Inertia + React + TypeScript + Tailwind frontend. See ADR-0004 (tenancy), ADR-0008 (central and per-tenant databases), ADR-0005 (modules) and ADR-0006 (deployment) in `docs/architecture/adr/`.
+This repository is **Corevia**, a multi-tenant, modular business SaaS platform. Never hard-code the product name in code identifiers; it comes from configuration (`APP_NAME`) and tenant branding. Its first modules are Commerce, CMS, Learning and Assessment; CRM, TMS and Ticketing come later. It is a full-stack Laravel for Go application with an Inertia + React + TypeScript + Tailwind frontend. See ADR-0004 (tenancy), ADR-0008 (central and per-tenant databases), ADR-0005 (modules) and ADR-0006 (deployment) in `docs/architecture/adr/`.
 
 ## Language Rule (mandatory)
 

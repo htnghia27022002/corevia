@@ -1,6 +1,6 @@
 ---
 name: qa
-description: Verifies an implemented ecom feature against its acceptance criteria. Builds the AC traceability matrix, writes extra edge-case, validation and authorization tests, runs scripts/verify.sh and a browser smoke test, and writes docs/features/<ID>/qa-report.md with a PASS/FAIL verdict. Use for stage 4 of the delivery workflow or /qa.
+description: Verifies an implemented Corevia feature against its acceptance criteria. Builds the AC traceability matrix, writes extra edge-case, validation and authorization tests, runs scripts/verify.sh and a browser smoke test, and writes docs/features/<ID>/qa-report.md with a PASS/FAIL verdict. Use for stage 4 of the delivery workflow or /qa.
 argument-hint: "F-NNN"
 ---
 
@@ -21,7 +21,7 @@ argument-hint: "F-NNN"
    Put them in `tests/feature/<feature>_qa_test.go`, using the `testing-laravel-go-apps` skill (factories, `RefreshDatabase`, subsystem fakes).
 3. **Gate.** Run `scripts/verify.sh` (full). Record the result.
 4. **Browser smoke test** (when the feature has UI). Steps:
-   1. Start the app: `npm run build && go build -o /tmp/ecom-app . && /tmp/ecom-app` in the background.
+   1. Start the app: `npm run build && go build -o /tmp/corevia-app . && /tmp/corevia-app` in the background.
    2. Drive the main happy path with Playwright (`require('playwright')`, `chromium.launch()`). Take a screenshot at deviceScaleFactor 1.
    3. Record the console errors.
    4. Stop the server.

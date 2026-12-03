@@ -1,6 +1,6 @@
 ---
 name: develop
-description: Implements an approved technical design in the Laravel Go ecom app task by task, test-first, keeping scripts/verify.sh green and logging progress in docs/features/<ID>/implementation.md. Also used to fix findings in review.md and bugs in qa-report.md. Use for stage 3 of the delivery workflow or /develop.
+description: Implements an approved technical design in the Laravel Go Corevia app task by task, test-first, keeping scripts/verify.sh green and logging progress in docs/features/<ID>/implementation.md. Also used to fix findings in review.md and bugs in qa-report.md. Use for stage 3 of the delivery workflow or /develop.
 argument-hint: "F-NNN"
 ---
 

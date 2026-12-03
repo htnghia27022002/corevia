@@ -69,7 +69,7 @@ Every spike is a Go test in `tests/spikes/` (D-14) run against the local Postgre
 
 ### T-5 — B2: named `central` connection vs captured handle (confirmed → D-3)
 - **Evidence.**
-  - `TestB2NamedCentralConnectionIsOutsideTheTestTransaction`. A named connection built from `DATABASE_URL`, as production would configure it, points at the **development** database `ecom`. One built from the resolved `cfg.Database.URL` points at the test copy `ecom_test_1`, but on its own pool, **outside** the test transaction. Neither sees a user created in the test.
+  - `TestB2NamedCentralConnectionIsOutsideTheTestTransaction`. A named connection built from `DATABASE_URL`, as production would configure it, points at the **development** database (`corevia`). One built from the resolved `cfg.Database.URL` points at the test copy `ecom_test_1`, but on its own pool, **outside** the test transaction. Neither sees a user created in the test.
   - `TestB2CapturedCentralHandleWorksFromEveryEntryPoint`: a handle captured with `db.From(ctx)` before binding the tenant reads that user from inside the tenant unit. It works from a request (inside a tenant request transaction), a command, `client.Attempt` and a sync `queue.Dispatch`, with the tenant bound to a pool or to a test transaction.
   - Docs: `go doc db.Connection`, `go doc db.From`, `database.md#using-more-than-one-database`.
 - **Decision.** D-3 as approved (OQ-1). The ADR-0008 B2 fallback (a central `*db.DB` built in `services.New`) is not needed.

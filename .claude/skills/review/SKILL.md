@@ -1,6 +1,6 @@
 ---
 name: review
-description: High-signal code review of a feature's changes in the ecom app before QA. Checks the diff against the approved design, AGENTS.md/CLAUDE.md rules (including English-only), and for real bugs, security, performance and data-integrity issues. Validates each finding before reporting, then writes docs/features/<ID>/review.md with an APPROVE / REQUEST_CHANGES verdict. Use for stage 3b of the delivery workflow or /review.
+description: High-signal code review of a feature's changes in the Corevia app before QA. Checks the diff against the approved design, AGENTS.md/CLAUDE.md rules (including English-only), and for real bugs, security, performance and data-integrity issues. Validates each finding before reporting, then writes docs/features/<ID>/review.md with an APPROVE / REQUEST_CHANGES verdict. Use for stage 3b of the delivery workflow or /review.
 argument-hint: "F-NNN [base-ref]"
 ---
 

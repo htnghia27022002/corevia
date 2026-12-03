@@ -1,6 +1,6 @@
 ---
 name: architecture
-description: Writes docs/features/<ID>/architecture.md, the technical design for an approved requirements doc in the Laravel Go ecom app. Covers models, migrations, routes and handlers, validation, jobs and workflows, Inertia pages, policies, the AC→test plan and the task breakdown. Use for stage 2 of the delivery workflow or /architecture.
+description: Writes docs/features/<ID>/architecture.md, the technical design for an approved requirements doc in the Laravel Go Corevia app. Covers models, migrations, routes and handlers, validation, jobs and workflows, Inertia pages, policies, the AC→test plan and the task breakdown. Use for stage 2 of the delivery workflow or /architecture.
 argument-hint: "F-NNN"
 ---
 

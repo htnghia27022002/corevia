@@ -1,6 +1,6 @@
 ---
 name: requirements
-description: Writes or revises docs/features/<ID>/requirements.md for the ecom app. Covers user stories, Given/When/Then acceptance criteria with IDs, business rules, NFRs and open questions. Use for stage 1 of the delivery workflow or when the user runs /requirements.
+description: Writes or revises docs/features/<ID>/requirements.md for the Corevia app. Covers user stories, Given/When/Then acceptance criteria with IDs, business rules, NFRs and open questions. Use for stage 1 of the delivery workflow or when the user runs /requirements.
 argument-hint: "F-NNN | <feature idea>"
 ---
 

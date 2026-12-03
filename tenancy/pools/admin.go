@@ -5,6 +5,9 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+
+	"go.laravel.com/db"
+	"go.laravel.com/db/postgres"
 )
 
 // Admin holds the credentials of the only paths that reach more than one tenant database: the
@@ -45,6 +48,23 @@ func (a Admin) MigratorURL(target Target) (string, error) {
 	}
 
 	return u.String(), nil
+}
+
+// OpenMigrator opens a short-lived pool on target's database as the migrator, with two
+// connections: one holds the migration lock, the other runs the migration.
+func (a Admin) OpenMigrator(target Target) (*db.DB, error) {
+	url, err := a.MigratorURL(target)
+	if err != nil {
+		return nil, err
+	}
+
+	pool, err := db.Open(db.Config{URL: url, Name: "tenant_migrator", MaxConnections: 2}, postgres.Driver)
+	if err != nil {
+		// db.Open's error may quote the URL, so only the fact is kept...
+		return nil, errors.New("opening the migrator's connection failed")
+	}
+
+	return pool, nil
 }
 
 // MigratorName is the role that owns tenant databases and runs their migrations.

@@ -15,7 +15,6 @@ import (
 	"go.laravel.com/console"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
-	"go.laravel.com/db/postgres"
 	"go.laravel.com/model"
 
 	"app/models"
@@ -149,15 +148,9 @@ func migrateTenants(ctx context.Context, c *console.Console, targets []pools.Tar
 func migrateTenant(ctx context.Context, admin pools.Admin, target pools.Target, set []db.Migration) rollout {
 	r := rollout{target: target, from: target.Database.SchemaVersion, to: target.Database.SchemaVersion, started: date.Now(ctx)}
 
-	url, err := admin.MigratorURL(target)
+	pool, err := admin.OpenMigrator(target)
 	if err != nil {
 		r.err = err
-		return r
-	}
-	pool, err := db.Open(db.Config{URL: url, Name: "tenant_migrator", MaxConnections: 2}, postgres.Driver)
-	if err != nil {
-		// db.Open's error may quote the URL, so only the fact is kept...
-		r.err = errors.New("opening the migrator's connection failed")
 		return r
 	}
 	defer pool.Close()

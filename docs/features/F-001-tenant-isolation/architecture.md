@@ -754,7 +754,7 @@ Every task is test-first. Each one ends with `scripts/verify.sh` green and is on
 
 **Phase 4: guards and gate**
 - [x] **T-27 (M)**: Migration-set and schema-comparison guards. (AC-18.1, 18.5, 18.6, 18.7)
-- [ ] **T-28 (M)**: Central-access, house-flag, boundary and module-migration guards, plus the `tenancytest` import ban. (AC-23.7, 16.3)
+- [x] **T-28 (M)**: Central-access, house-flag, boundary and module-migration guards, plus the `tenancytest` import ban. (AC-23.7, 16.3)
 - [ ] **T-29 (M)**: Job registry guard and the empty `jobs.PlatformJobs`; Core dispatcher guard (`dispatch_test.go`) with its empty platform-dispatch allow-list and fixture case. (AC-6.6, 6.2)
 - [ ] **T-30 (S)**: Coverage gate. (AC-20.1, 20.2)
 - [ ] **T-31 (M)**: Roles suite (`tests/roles`, `scripts/ci/roles.sql`), `verify.sh` steps, `ci.yml` `isolation-roles` job, Postgres `max_connections`, gate test, and the branch-protection note for operations. (AC-4.4, 4.8, 4.6 roles, 23.8 roles, 20.3)

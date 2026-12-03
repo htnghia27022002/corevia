@@ -42,7 +42,8 @@ type sourceFile struct {
 	test bool
 }
 
-// goFiles parses every Go file under root/dirs, skipping testdata, vendor and node_modules.
+// goFiles parses every Go file under root/dirs, skipping testdata, vendor, node_modules and
+// hidden directories.
 // With tests false, _test.go files are left out.
 func goFiles(t testing.TB, root string, tests bool, dirs ...string) []sourceFile {
 	t.Helper()
@@ -58,7 +59,8 @@ func goFiles(t testing.TB, root string, tests bool, dirs ...string) []sourceFile
 				return err
 			}
 			if entry.IsDir() {
-				if path != base && slices.Contains([]string{"testdata", "vendor", "node_modules"}, entry.Name()) {
+				skip := slices.Contains([]string{"testdata", "vendor", "node_modules"}, entry.Name()) || strings.HasPrefix(entry.Name(), ".")
+				if path != base && skip {
 					return filepath.SkipDir
 				}
 				return nil

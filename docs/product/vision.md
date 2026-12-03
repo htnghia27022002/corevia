@@ -16,14 +16,14 @@ These decisions were made by the product owner. The tech-architect records them 
 
 | Decision | What it means for the product | ADR |
 |---|---|---|
-| **Multi-tenant by default, pooled.** One shared database, every tenant-owned record tagged with its tenant, and database row-level security as defence in depth. Enterprise tenants can get a dedicated database (silo). Tenants are reached by subdomain and by custom domain. This replaces the earlier recommendation of one deployment per client. | Isolation between tenants is a product promise, tested in every feature. A new tenant is created in the operator console, not by a new deployment. The enterprise tier can be sold with a dedicated database. | ADR-0004 |
+| **Multi-tenant by default, pooled.** One shared database, every tenant-owned record tagged with its tenant, and database row-level security as defence in depth. Enterprise tenants can get a dedicated database (silo). Tenant storefronts are reached by subdomain and by custom domain. This supersedes the earlier recommendation of one deployment per client. | Isolation between tenants is a product promise, tested in every feature. A new tenant is created in the operator console, not by a new deployment. The enterprise tier can be sold with a dedicated database. | ADR-0004 |
 | **Modular monolith.** One codebase, one bounded context per module, modules talk only through public interfaces and domain events. A module becomes its own service only when its scale, team or release cadence diverge. | Modules can be switched on and off per tenant without breaking each other. A tenant without Commerce still has a working Learning module. | ADR-0005 |
 | **Hosting.** Start on Laravel Cloud with a 12-factor design that can move to Kubernetes later. The same application runs in separate roles (storefront, back office, API, one worker per module queue, scheduler, real-time) that scale independently. | A busy storefront or a heavy exam day does not slow down back-office work, and one module's background work does not hold up another's. | ADR-0006 |
 
 ## Product principles
 
 1. **Configuration, not customisation.** Every tenant runs the same code. Differences between tenants are plans, entitlements, settings, branding, templates and provider credentials. There are no per-client code forks. This is the price of the pooled model, and it is accepted.
-2. **The plan is the switch.** A plan entitles a tenant to modules (and to optional Commerce sub-modules such as Warehouse and Shipping). A module that is not entitled is invisible everywhere: storefront, back office, settings, API, reports and notifications. Within its entitlements, a tenant admin may switch optional features off.
+2. **The plan is the switch.** A plan entitles a tenant to modules (and, inside Commerce, to the Warehouse and Shipping sub-entitlements). A module that is not entitled is invisible everywhere: storefront, back office, settings, API, reports and notifications. Within its entitlements, a tenant admin may switch optional features off.
 3. **Isolation is a feature.** No tenant can see, reach or infer another tenant's data. Our own staff reach tenant data only through audited, time-limited impersonation.
 4. **One Contact per person, shared by every module.** Platform Core owns a shared **Contact** (also called a Party) for each person and, later, each organisation in a tenant. A Commerce customer, a Learning learner, a CRM lead or contact and a Ticketing requester all reference the same Contact. Future modules therefore get a unified customer view instead of each keeping its own copy of the person.
 5. **One activity timeline and one notification centre.** Core also owns a shared **activity timeline** per Contact, to which every module writes (order placed, enrolled, quiz passed, ticket solved, deal won), and a shared **notification centre** (channels, the tenant's sender identity, templates, delivery log and preferences). Modules publish events. They do not build their own timelines or mailers.
@@ -53,7 +53,9 @@ Staff of a tenant, each limited to the modules the tenant is entitled to:
 - **Guest**: browses the tenant's storefront, previews free lessons and fills a cart.
 - **Customer**: has an account with the tenant, places orders and sees order history.
 - **Learner**: a customer or invited person who is enrolled in a course or entitled to test attempts.
-- Every end user is a **Contact** in the tenant. Accounts are per tenant: the same email used with two tenants means two separate accounts (proposed, Q33).
+- Every end user is a **Contact** in the tenant.
+
+**Identity (proposed, ADR-0004, Q33).** One identity store. Tenant staff and platform operators are platform-level identities with **memberships** in tenants, so one staff login can serve several tenants. Customers and learners are scoped to one tenant: the same email used with two tenants means two separate accounts.
 
 The MVP has the platform operator (one role), tenant admins, guests, customers and learners. Tenant staff roles come with roles and permissions in R2 (PLT-07). Platform roles come in R2 (COR-12).
 
@@ -62,7 +64,7 @@ The MVP has the platform operator (one role), tenant admins, guests, customers a
 | Module | Contents | Availability | Catalogue domains |
 |---|---|---|---|
 | **Platform Core** | Tenants, plans and entitlements, domains, operator console, tenant settings and branding, back-office access and staff, shared Contact, activity timeline, notification centre, end-user accounts, audit, exports, public API and webhooks | Always on for every tenant | COR, PLT (tenant configuration), ADM, CUS, RPT-01, INT-06 |
-| **Commerce** | Sub-modules **Catalog**, **Orders**, **Payments** (incl. tax and invoicing), **Warehouse** and **Shipping**, plus the storefront, product types, promotions and commerce reports and integrations. Catalog, Orders and Payments are the base. Warehouse and Shipping are optional sub-modules | Per plan | SF, CAT, ORD, PAY, INV, SHP, PRM, PLT product types (PLT-09–11, PLT-15–19), RPT-02–08, INT-01–05, INT-07 |
+| **Commerce** | One module (one bounded context, ADR-0005) with the sub-modules **Catalog**, **Orders**, **Payments** (incl. tax and invoicing), **Warehouse** and **Shipping**, plus the storefront, product types, promotions and commerce reports and integrations. Catalog, Orders and Payments are always included. Warehouse and Shipping are **sub-entitlements** a plan can leave out | Per plan | SF, CAT, ORD, PAY, INV, SHP, PRM, PLT product types (PLT-09–11, PLT-15–19), RPT-02–08, INT-01–05, INT-07 |
 | **CMS** | Pages, menus, banners, SEO, blog, media and landing pages | Per plan | CMS |
 | **Learning** | Courses, lessons, enrollment, access rules, progress and certificates | Per plan | LRN |
 | **Assessment** | Question bank, quizzes and exams, attempts, grading and results | Per plan | ASM |
@@ -111,16 +113,18 @@ How the modules connect (through Core and events, never directly into each other
 | Tenant | A client company that subscribes to the platform. All of its data, users, settings and domains belong to it and are isolated from other tenants |
 | Tenant admin | The owner or administrator of a tenant, with full access to that tenant's back office only |
 | Tenant staff | People who work in a tenant's back office under a tenant role (content editor, accountant, instructor and so on) |
-| End user | A guest, customer or learner of a tenant. End-user accounts are per tenant |
+| End user | A guest, customer or learner of a tenant. End-user accounts are scoped to one tenant |
 | Plan | A subscription package that defines which modules a tenant is entitled to, its usage limits and, from R2, its price |
 | Module | A bounded business capability (Commerce, CMS, Learning, Assessment, and later CRM, TMS, Ticketing) that can be entitled per tenant. Platform Core is always on |
-| Sub-module | An optional part of a module that a plan can include or leave out, such as Warehouse and Shipping in Commerce |
-| Module entitlement | The right of a tenant, given by its plan, to use a module or sub-module. A module that is not entitled is invisible everywhere for that tenant |
+| Sub-module / sub-entitlement | A part of a module. Where a plan can include or leave it out, it is a sub-entitlement of that module (Warehouse and Shipping in Commerce, ADR-0005), not a separate module |
+| Membership | The link between a platform-level staff identity and a tenant, carrying that person's tenant role (proposed, ADR-0004) |
+| Client deployment | **Superseded by ADR-0004.** Formerly "one configured instance of the platform per client", from the earlier single-tenant recommendation. Replaced by *tenant*; a dedicated database for one client survives only as the silo option inside the shared deployment |
+| Module entitlement | The right of a tenant, given by its plan, to use a module or a sub-entitlement within it. A module that is not entitled is invisible everywhere for that tenant |
 | Feature switch | A tenant admin's choice to turn off an optional feature (for example Blog or Reviews) within the tenant's entitlements |
 | Usage limit / quota | A plan limit on usage (for example staff seats, active learners, storage) with warnings and enforcement |
 | Pool (pooled tenancy) | The default model: many tenants share one database, each row tagged with its tenant, with row-level security as defence in depth |
 | Silo (siloed tenancy) | The enterprise option: one tenant gets a dedicated database, running the same code and features |
-| Tenant resolution | Working out which tenant a request belongs to, from its subdomain or custom domain |
+| Tenant resolution | Working out which tenant a request belongs to: from the subdomain or custom domain for storefronts, and from the selected tenant plus a membership for the back office (ADR-0004) |
 | Custom domain | A tenant's own domain (for example shop.client.vn) pointing at the platform, with a certificate issued automatically |
 | Impersonation | A support operator acting as a named tenant user to diagnose a problem: time-limited, visible and audited |
 | Contact / Party | The single Core record for a person (and later an organisation) in a tenant. Customers, learners, CRM leads and Ticketing requesters all reference it. Staff users are not Contacts |

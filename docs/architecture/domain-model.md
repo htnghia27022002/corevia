@@ -2,7 +2,7 @@
 
 - Status: draft (living document, owned by the tech-architect)
 - Date: 2026-12-03
-- Based on: ADR-0004 (tenancy: resolution and context propagation), ADR-0005 (modules), ADR-0006 (deployment), ADR-0007 (control plane and house tenant, accepted), ADR-0008 (central database and one database per tenant, accepted). §3.5 follows ADR-0009 (per-tenant workers, queues and storage, **proposed**).
+- Based on: ADR-0004 (tenancy: resolution and context propagation), ADR-0005 (modules), ADR-0006 (deployment), ADR-0007 (control plane and house tenant, accepted), ADR-0008 (central database and one database per tenant, accepted). §3.5 follows ADR-0009 (per-tenant workers, queues and storage, accepted 2026-12-03).
 - Related: `roles-and-permissions.md`, `state-machines.md`, `docs/product/feature-catalog.md`
 
 This document fixes **who owns what**: which module owns each entity, which table prefix it uses, which database it lives in (central or tenant, ADR-0008), and how modules refer to each other. Feature architecture documents refine the columns. They must not move an entity to another owner without changing this document first.
@@ -121,6 +121,11 @@ The framework allows one `auth.Session` middleware for one user type (`authentic
 | End-user invitation (`core_end_user_invitations`) | T | `email`, `contact_id`, `token_hash` (unique), `expires_at`, `accepted_at` | Read on the tenant's storefront host, inside its database (A-3) | MVP: LRN-07a (learner) |
 
 Rules:
+- **`users` is dual-homed** (F-001 architecture D-6 and C-9, approved by the product owner on 2026-12-03). The table exists in the central database and in every tenant database, and it is one of the two dual-homed names on the schema guard's reasoned list (`migrations.DualHomed`, with `migrations`).
+  - **Identical columns in both databases.** One `User` model maps both tables, so they never drift: a column added to one is added to the other in the same change. A column that applies to only one kind (for example `platform_role`, or `contact_id` for end users) is nullable in both tables and checked `null` where it does not apply. The "Key fields" in the two rows above show which columns each kind uses; each table carries all of them. The schema guard fails when the two tables' columns differ.
+  - **Check constraints on `kind`:** `users_kind_check` is `kind in ('operator','staff')` in the central database and `kind = 'end_user'` in tenant databases.
+  - **Central rows are operators and staff; tenant rows are end users.** No other placement is possible.
+  - **A read without a tenant returns central rows only.** A query on `users` with no tenant database bound goes to the central database and returns operator or staff rows, which are central data. It never returns end users. This is the one exception to "a no-tenant read of a tenant table fails with relation does not exist" (ADR-0008 §3.5): for `users` the read succeeds but cannot reach tenant data, so "no tenant context, no tenant data" still holds (F-001 C-9).
 - **Operators** (`kind = 'operator'`) sign in only on `admin.`. They have no memberships, and they enter a tenant only through impersonation (ADR-0007 §4).
 - **Staff** (`kind = 'staff'`) are central identities. They reach a tenant only through an `active` membership. One staff login can serve several tenants (Q33(b)).
 - **End users** belong to one tenant and exist only in its database. The same email in two tenants means two accounts in two databases (Q33(a)). A staff member who is also a customer of the same tenant has two logins (Q33(c)).
@@ -170,9 +175,9 @@ Core events (in Core's `events/` package):
 
 Modules may listen to them, since modules import Core.
 
-### 3.5 Tenant infrastructure profile, queues and storage (control plane) — **proposed, ADR-0009**
+### 3.5 Tenant infrastructure profile, queues and storage (control plane) — ADR-0009 (accepted 2026-12-03)
 
-These tables exist only if ADR-0009 (status: proposed) is accepted. All are central (P): they hold configuration and aggregates about tenants, never tenant business data, job payloads or file contents.
+These tables are added by ADR-0009 (accepted 2026-12-03; this section was first recorded as proposed the same day). Plan numbers, dedicated lanes as a plan feature and the overage policy still wait on Q47, Q49 and Q51; each table ships with its catalogue item (COR-28 to COR-34). All are central (P): they hold configuration and aggregates about tenants, never tenant business data, job payloads or file contents.
 
 | Entity (table) | T/P | Key fields | Relationships | Release, catalogue |
 |---|---|---|---|---|
@@ -189,7 +194,7 @@ These tables exist only if ADR-0009 (status: proposed) is accepted. All are cent
 - New usage meters in `core_tenant_usage`: `storage_bytes`, `storage_objects`, `jobs_processed`, `jobs_failed` (COR-26).
 - `core_files` (§3.4) keeps `path` = the full key `tenants/{id}/...` in every location. Under ADR-0009 its `disk` column holds the logical disk (`private` or `public`), and the bucket comes from the tenant's storage location, so moving a tenant between buckets rewrites no rows.
 - Under ADR-0009, `core_platform_audit` also records system transitions of tenant queue states, with `actor_user_id` null and `action` such as `queue.breaker.opened`.
-- Core event (proposed): `core.TenantQueueTripped{TenantID, Scope, Reason}`, for operator alerts only.
+- Core event (ADR-0009): `core.TenantQueueTripped{TenantID, Scope, Reason}`, for operator alerts only.
 
 ## 4. Commerce (`commerce_*`, entitlement `commerce`, sub-entitlements `commerce.warehouse`, `commerce.shipping`)
 

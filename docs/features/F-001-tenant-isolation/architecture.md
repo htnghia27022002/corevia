@@ -794,7 +794,7 @@ Every task is test-first. Each one ends with `scripts/verify.sh` green and is on
 | OQ-4 | Approve the new central tables (BR-14) and the empty platform-job allow-list | Tech lead |
 | OQ-5 | Make `isolation-roles` a required check, and require `CREATEROLE` for local `verify.sh` (with `--skip-roles` as the escape hatch) | Tech lead |
 | OQ-6 | ADR candidates for after ADR-0009: D-3, D-6, D-8 (realm default), D-10 (`tenancy.ID` encoding backstop), D-11 (tenant test database set) | Tech lead |
-| OQ-7 | Approve D-17 (Core dispatcher from ADR-0009 §2.2, without limits) and its guard. **This was added after the G2 approval recorded in §16**, at the coordinator's request, and it adds scope to F-001a (about 1.5 days). ADR-0009 is still proposed. D-17 does not depend on its acceptance, but if ADR-0009 changes the dispatcher's signatures, `tenancy/dispatch.go` follows. | Tech lead (re-approval of this change) |
+| OQ-7 | Approve D-17 (Core dispatcher from ADR-0009 §2.2, without limits) and its guard. **This was added after the G2 approval recorded in §16**, at the coordinator's request, and it adds scope to F-001a (about 1.5 days). ADR-0009 is still proposed. D-17 does not depend on its acceptance, but if ADR-0009 changes the dispatcher's signatures, `tenancy/dispatch.go` follows. | Tech lead (re-approval of this change) Approved by the product owner, 2026-12-03. |
 
 ## 16. Approval
 - [x] Approved by the product owner on 2026-12-03 (G2), together with OQ-1 (D-3), OQ-2 (D-6, C-9) and OQ-3 (the clarifications C-3, C-8, C-10, C-11, C-15). OQ-4 to OQ-6 stay with the tech lead.

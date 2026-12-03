@@ -12,7 +12,7 @@
   - Isolation from operators rests on separate databases and per-tenant database roles instead of RLS. Impersonation reads the impersonated tenant's own database inside `tenancy.Run`; metrics read only the central `core_tenant_usage`.
   - Operators and staff are central `users`; end users are `users` rows in their tenant's database.
   - Mentions of RLS, `app_runtime`, `NOBYPASSRLS` and silo tenants below are read in that light; the affected passages say so inline.
-- **Proposed amendment by [ADR-0009](0009-per-tenant-workers-queues-and-storage.md) (status: proposed, 2026-12-03; takes effect only when accepted).** The control plane gains a per-tenant "Infrastructure" view and actions, still on the central database only:
+- **Amended by [ADR-0009](0009-per-tenant-workers-queues-and-storage.md) (accepted 2026-12-03; first recorded here as a proposed amendment the same day).** The control plane gains a per-tenant "Infrastructure" view and actions, still on the central database only:
   - it reads `core_plan_infra`, `core_tenant_infra`, `core_queue_lanes`, `core_tenant_lanes`, `core_tenant_queue_states`, `core_failed_jobs`, `core_tenant_queue_metrics`, `core_storage_locations` and `core_tenant_storage` (ADR-0009 §1.1);
   - operators edit plan infrastructure defaults and per-tenant overrides, pause and resume a tenant's queues, retry, forget and flush a tenant's failed jobs and workflow runs, and move a tenant to a lane or storage location (ADR-0009 §4.2);
   - screens show counts, states, timings and reason codes, never job payloads, error texts or file contents (D21);

@@ -1,12 +1,12 @@
 # ADR-0009: Per-tenant workers, queues and file storage, managed from the control plane
 
-- Status: proposed
+- Status: accepted. Accepted by the product owner on 2026-12-03. Q47 to Q51 and the "Further points" below stay open: accepting the ADR accepts its proposals as the design, and the product questions remain open for numbers and confirmation.
 - Date: 2026-12-03
 - Deciders: product owner (approval of the approach and of the open questions below), tech lead
 - Request: product owner, 2026-12-03: "Add an approach for managing workers, queues and S3 storage for tenants from the central side. On central we can view them, and configure them per plan if needed. When something goes wrong for one tenant, it must not affect other tenants."
 - Builds on: ADR-0004 (context propagation, per-tenant rate limits, §5), ADR-0005 (module queues, `RequireModule`), ADR-0006 (process roles, `worker-<module>`, queue backend, connection budget), ADR-0007 (control plane on `admin.`, `core_tenant_usage`, platform audit), ADR-0008 (central database plus one database per tenant, `TenantPools`, `tenancy.Run`, `tenancy.Job`, verification items B1 to B11).
-- Proposed amendments (they take effect only when this ADR is accepted): ADR-0006 §1, §3 (worker roles and lanes, queue backend), ADR-0007 §1 (console capabilities), ADR-0008 §2.3, §4, §6.3 (dispatcher, failed-job index, storage locations). Companion documents updated with "proposed" markers: `domain-model.md` §3.5, `roles-and-permissions.md` §3, `state-machines.md` §9.
-- Catalogue: decision **D24** (proposed). Items **COR-28** (tenant infrastructure profile and plan limits, MVP), **COR-29** (per-tenant queue fairness, limits and circuit breaker, MVP), **COR-30** (per-tenant storage on a prefix, with quota and metering, MVP), **COR-31** (failed jobs per tenant in the console, R2), **COR-32** (queue and worker monitoring, R2), **COR-33** (dedicated worker lane, including moves, R3), **COR-34** (dedicated bucket, including moves, R3), **COR-35** (client-owned bucket, Later). Open questions **Q47** to **Q51**. Also touches COR-03, COR-09, COR-14, COR-15, COR-16, COR-20, COR-23, COR-26 (see "Impact on F-001 and the catalogue").
+- Amends (in effect since acceptance on 2026-12-03; first written as proposed amendments): ADR-0006 §1, §3 (worker roles and lanes, queue backend), ADR-0007 §1 (console capabilities), ADR-0008 §2.3, §4, §6.3 (dispatcher, failed-job index, storage locations). Each of those ADRs carries an "amended by ADR-0009 (accepted 2026-12-03)" note. Companion documents with the same marker: `domain-model.md` §3.5, `roles-and-permissions.md` §3, `state-machines.md` §9.
+- Catalogue: decision **D24** (still marked proposed in the catalogue until the product manager updates it, Action item 14). Items **COR-28** (tenant infrastructure profile and plan limits, MVP), **COR-29** (per-tenant queue fairness, limits and circuit breaker, MVP), **COR-30** (per-tenant storage on a prefix, with quota and metering, MVP), **COR-31** (failed jobs per tenant in the console, R2), **COR-32** (queue and worker monitoring, R2), **COR-33** (dedicated worker lane, including moves, R3), **COR-34** (dedicated bucket, including moves, R3), **COR-35** (client-owned bucket, Later). Open questions **Q47** to **Q51**. Also touches COR-03, COR-09, COR-14, COR-15, COR-16, COR-20, COR-23, COR-26 (see "Impact on F-001 and the catalogue").
 
 **Ground rules from the product owner's request (D24), applied throughout:**
 1. Work over a limit is **delayed, never dropped**.
@@ -249,7 +249,7 @@ A **lane** is a set of queues and the workers that serve them. Every module has,
 | low | `<module>-low` | `<module>-low-<L>` | Spill-over (§2.3) and jobs of a tenant whose breaker is open |
 
 - Names use only letters, digits and hyphens, because SQS queue names allow nothing else besides underscores and the `.fifo` suffix. That rules out names such as `commerce.t42`.
-- **Control-plane queues are never throttled by a tenant.** Today `worker-core` serves `core-high,core` for both control-plane jobs (provisioning, suspension, purge, billing, fan-out, ADR-0007 §1) and tenant-triggered Core work (mail, notifications, timeline, ADR-0006 §1). A tenant that sends 100,000 emails would then sit in front of a suspension. This ADR proposes to split them (an amendment to ADR-0006 §1, proposed):
+- **Control-plane queues are never throttled by a tenant.** Today `worker-core` serves `core-high,core` for both control-plane jobs (provisioning, suspension, purge, billing, fan-out, ADR-0007 §1) and tenant-triggered Core work (mail, notifications, timeline, ADR-0006 §1). A tenant that sends 100,000 emails would then sit in front of a suspension. This ADR splits them (an amendment to ADR-0006 §1; the product owner's confirmation is still open, further point 2):
   - `core-high`, `core`: **control-plane jobs only**. No tenant limit applies, no tenant can fill them, and they stay on the shared lane. A guard checks that tenant-triggered Core job types do not default to these queues.
   - `core-tenant-high`, `core-tenant`, `core-tenant-low`: tenant-triggered Core work, treated like a module (`<module>` = `core-tenant` in the names above), with every per-tenant limit.
   - Per-tenant system work started by the control plane (export, purge, metering, storage reconciliation) runs as control-plane jobs, bypassing tenant limits, but one tenant at a time inside `tenancy.Run` (ADR-0007 §4).
@@ -273,6 +273,8 @@ Admission, in order:
 6. `cache.IncrementOrAdd(ctx, "t:{id}:pending:{module}:{lane}", 1, time.Hour)` (`cache.md#counters`), then `queue.OnQueue(q).Dispatch(ctx, job)`. Timers (`queue.DelayUntil`) and critical jobs are not counted: they are not backlog.
 
 The pending counter is **approximate**: the middleware decrements it on attempt 1 (§2.4); a lost decrement (a cleared queue, a crash between push and count) is forgotten when the key expires after an hour without new dispatches. It fails open, which is acceptable for a fairness cap that is not a correctness rule.
+
+**Delivery in two steps (noted on acceptance, 2026-12-03).** F-001a ships this dispatcher **without limits**: `tenancy.Dispatch`, `tenancy.Bulk`, `tenancy.StartWorkflow` and `tenancy.StartWorkflowOnce` apply admission step 1 only, then call the queue or workflow directly on the job's default queue (F-001 architecture D-17, guard `tests/architecture/dispatch_test.go`). COR-29 adds steps 2 to 6, the job classes and the chain and batch helpers inside the same functions, so module call sites do not change.
 
 **Queued listeners** are pushed by the event system, not by the dispatcher (`events.md#queued-listeners`). They use the module's shared lane and get every execution-time limit of §2.4, but no dispatch-time admission. Rule: a queued listener does little work, or dispatches a job through `tenancy.Dispatch`. Lane routing for listeners through `JobOptions` is B19.
 
@@ -368,7 +370,7 @@ worker process, client connections        =  DB_MAX_CONNECTIONS + MaxConnections
 - **Index:** a Core listener on `queue.JobFailed` reads `jobs:{job id}:tenant` (written by the middleware, §2.4 step 9) and writes `core_failed_jobs` with module, lane, the reason code classified from `e.Err`, and the job type's `critical` and `idempotent_retry` flags. `JobFailed` fires after the job is recorded (`queues.md#retries-and-timeouts`, `#events`). A failure with no cached tenant is indexed with `tenant_id = null`.
 - **Console actions per tenant (COR-31, R2):** retry one (`queue.From(ctx).Failed().Find` then `queue.Retry`), retry all failures of a tenant that are neither quarantined nor without `idempotent_retry` (a Core job, in pages of 100), forget one (`Failed().Forget`), flush a tenant's failures (forget each indexed ID). Retries re-dispatch onto the original queue (`go doc go.laravel.com/queue Retry`); if the tenant has since moved lane, the dispatcher is not involved, so a retried job runs on the old lane's queue, which still has workers until it is retired.
 - **Retries must be idempotent.** A retried job runs again from the start, possibly after part of its work was done. Every job that touches orders, payments, refunds or enrollments therefore follows `state-machines.md` §0: compare-and-set transitions, dedupe keys (`core_notification_deliveries.dedupe_key`, provider idempotency keys that include the tenant, ADR-0008 §4), and no side effect before its guard. A job type declares `IdempotentRetry() bool`; the job registry guard requires `true` for every critical job and for every job in a module's money or access paths, and the console's bulk retry skips the others (they can be retried one by one, with a confirmation that names the job type).
-- **Operators never see payloads or error texts** (D21, ADR-0007 §4): the console shows job name, module, lane, time, attempt count and the reason code (§1.1). Full errors stay in `failed_jobs`, logs and traces, for developers. Developers must still not put personal data in job errors (proposed checklist bullet, Action items).
+- **Operators never see payloads or error texts** (D21, ADR-0007 §4): the console shows job name, module, lane, time, attempt count and the reason code (§1.1). Full errors stay in `failed_jobs`, logs and traces, for developers. Developers must still not put personal data in job errors (checklist bullet in `AGENTS.md`, Action item 13).
 - **Retention:** `queue:flush --hours=336` (14 days) scheduled daily (`queues.md#failed-jobs`) and the index pruned with it.
 - **On `QUEUE_CONNECTION=cloud`** failed jobs are kept in the Cloud dashboard, not in `failed_jobs` (`queues.md#laravel-cloud`). The index still fills (the event fires on the worker), but retry and forget must happen in the Cloud dashboard (B13).
 
@@ -617,7 +619,7 @@ The old "single-tenant per client" model (ADR-0004 Option A). **Rejected.**
 
 | Risk | Mitigation |
 |---|---|
-| A module dispatches with `queue.Dispatch` or uses `storage` directly, bypassing limits and prefixes | Guards in `tests/architecture`; proposed checklist bullets; review |
+| A module dispatches with `queue.Dispatch` or uses `storage` directly, bypassing limits and prefixes | Guards in `tests/architecture`; checklist bullets in `AGENTS.md`; review |
 | A tenant job uses `Tries` only, and releases fail it early | Job registry guard checks `RetryFor` and `MaxErrors` |
 | Release churn wastes worker capacity | Soft backlog bound, jittered release, load tests; Q4 as the fallback |
 | Slot locks leak after a crash | Lock TTL = profile timeout + 30 s; the middleware's own deadline keeps the job shorter than the TTL |
@@ -652,8 +654,8 @@ Numbering continues ADR-0008's B1 to B11.
 
 ## Action items
 
-1. [ ] Product owner: approve or change this ADR (D24), and answer Q47 to Q51.
-2. [ ] F-001 architecture (if the business analyst agrees, see "Impact on F-001"): introduce `tenancy.Dispatch` and `tenancy.StartWorkflow` as the only dispatch path (without limits yet), the files service with the `tenants/{id}/` prefix, and the two new guards, so that later limits change no module code.
+1. [ ] Product owner: approve or change this ADR (D24), and answer Q47 to Q51. *ADR approved on 2026-12-03; Q47 to Q51 and the further points are still open.*
+2. [ ] F-001 architecture (if the business analyst agrees, see "Impact on F-001"): introduce `tenancy.Dispatch` and `tenancy.StartWorkflow` as the only dispatch path (without limits yet), the files service with the `tenants/{id}/` prefix, and the two new guards, so that later limits change no module code. *Dispatcher part designed in F-001a (architecture D-17, §2.2 delivery note); the files service and the storage guard remain for F-001b.*
 3. [ ] COR-28 architecture (MVP): `core_plan_infra`, `core_tenant_infra`, `TenantProfiles`, resolution, caching, audit, platform ceilings, the profile view in the console.
 4. [ ] COR-29 architecture (MVP): the Core dispatcher, job classes and the critical list (after Q50), the full `tenancy.Job` sequence, breakers, spill-over, the `core` / `core-tenant` split, `core_tenant_queue_states`, pause and resume. Resolve B12 (Cloud worker pools), B15, B19, B21.
 5. [ ] COR-30 architecture (MVP): the files service, `core_storage_locations` (shared ones only), `core_tenant_storage`, reservations, the overage policy (after Q51), reconciliation, storage meters, the tenant usage page. Resolve B17, B18, B20.
@@ -683,7 +685,7 @@ The catalogue holds them; this ADR's recommendations:
 | Q50 | What the tenant sees at a limit or an open breaker, and which work may never be paused | Tenant sees "queued, will take longer", never an internal state name. The default critical list is in §2.4: payment results, fulfilment after payment (enrollment and attempt grants), refunds in progress, stock and attempt timers, the paid-order receipt, password reset and verification mail. |
 | Q51 | Quota overage policy | Warn at 80 % and 100 %, block new uploads at 100 %, never block reads, never delete (§3.3). Critical files (invoices, receipts) are still written. |
 
-Further points for the product owner, not yet in the catalogue:
+Further points for the product owner, not yet in the catalogue (still open after the ADR's acceptance on 2026-12-03; the ADR's recommendation applies until they are answered):
 1. **Production queue backend:** SQS on our own AWS account in Phase 2 (proposed), Cloud managed queues in Phase 1 with the per-tenant retry limit of B13.
 2. **The `core` / `core-tenant` split** (§2.1), an amendment to ADR-0006 §1 that adds one worker role.
 3. **Data residency for files (Q31):** regional shared locations matching the tenant's database region (proposed).
@@ -701,7 +703,7 @@ Further points for the product owner, not yet in the catalogue:
 
 | Item | Sections of this ADR |
 |---|---|
-| D24 (proposed) | Ground rules in the header; the whole ADR |
+| D24 | Ground rules in the header; the whole ADR |
 | COR-28 Tenant infrastructure profile and plan limits (MVP) | §1, §6 |
 | COR-29 Per-tenant queue fairness, limits and circuit breaker (MVP) | §2.1 to §2.4, §2.6, §2.8, §5 |
 | COR-30 Per-tenant storage on a prefix, with quota and metering (MVP) | §3.1 to §3.5 |

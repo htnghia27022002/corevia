@@ -7,9 +7,10 @@
 - Supersedes: the data-placement parts of ADR-0004 (§1 pool by default, §2 RLS, §4 silo as the exception, and the parts of §5, "Testing isolation", "Risks", the developer checklist and the verification items that depend on them). See the note at the top of ADR-0004 for the exact list.
 - Amends: ADR-0005 (§3, §4, §6, §7, §9), ADR-0006 (§1, §3, §4, §7, §8, §9, §10), ADR-0007 (§1, §2, §4, §5.1).
 - Related: F-001 (tenant isolation), COR-05 (provisioning), COR-15 (export), COR-16 (purge), COR-23 (dedicated database placement), COR-27 (tenant schema rollout). Companion documents: `domain-model.md`, `roles-and-permissions.md`, `state-machines.md`.
-- **Proposed extension by [ADR-0009](0009-per-tenant-workers-queues-and-storage.md) (status: proposed, 2026-12-03; takes effect only when accepted):**
+- **Amendment of 2026-12-03 (F-001 architecture D-3, approved by the product owner at F-001a G2): central access through `tenancy.Central(ctx)`, no named `central` connection.** §3.2, §3.4, §7.1, §9.3, §11, B2 and B10 below are updated in place; the original text is kept in the §3.4 history note. Reason: a named connection opens the URL from configuration, so in tests it would point at the development database, outside `RefreshDatabase`'s test copy and transaction. Every test that reads central data from tenant code would then read the wrong database and leak writes past the rollback.
+- **Amended by [ADR-0009](0009-per-tenant-workers-queues-and-storage.md) (accepted 2026-12-03; first recorded here as a proposed extension the same day). This note is authoritative where the sections below differ:**
   - §2.3: tenant jobs and workflow starts go through the Core dispatcher (`tenancy.Dispatch`, `tenancy.StartWorkflow`), and the `tenancy.Job` middleware also applies the tenant's infrastructure profile (breaker, rate limit, concurrency slot, timeout) before `tenancy.Run`. An unreachable tenant database opens that tenant's `database` breaker, so its jobs stop taking slots and connections (ADR-0009 §2.4).
-  - §1.1 and §4: `failed_jobs` stays central (`DB_QUEUE_FAILED_CONNECTION` = `central`, B10); a central index, `core_failed_jobs`, keyed by job ID, records the tenant of each failure without reading payloads (ADR-0009 §2.7). The tenant's infrastructure profile lives in central tables (`core_plan_infra`, `core_tenant_infra`, ADR-0009 §1.1).
+  - §1.1 and §4: `failed_jobs` stays in the central database (the default connection, B10); a central index, `core_failed_jobs`, keyed by job ID, records the tenant of each failure without reading payloads (ADR-0009 §2.7). The tenant's infrastructure profile lives in central tables (`core_plan_infra`, `core_tenant_infra`, ADR-0009 §1.1).
   - §4 and §6.3: storage paths stay `tenants/{id}/...` in every location, shared or dedicated; the bucket comes from the tenant's storage location (`core_storage_locations`), resolved by the Core files service. Purge deletes the prefix in the current location (and the previous one during a move) plus `incoming/tenants/{id}/` (ADR-0009 §3.1, §3.4).
   - §2.2 and §7.1: worker concurrency per tenant is bounded globally by slots, which bounds each tenant database's worker connections (ADR-0009 §2.6).
 
@@ -189,7 +190,7 @@ func Run(ctx context.Context, tenantID int64, fn func(ctx context.Context) error
 | `central_migrator` | The central database | DDL | `./app migrate --force` in the deploy step (ADR-0006 §8) |
 
 - Each tenant database has `REVOKE CONNECT ON DATABASE t_<id> FROM PUBLIC` and `GRANT CONNECT ON DATABASE t_<id> TO t_<id>_app`. So even if a bug handed tenant A's work a pool for tenant B's database name, the login would be refused, because A's role cannot connect to B's database (AC-4.4). And because a pool is opened with the role of the tenant it was resolved for, a pool keyed under the wrong tenant still cannot read the other database's rows.
-- `t_<id>_app` has no `CONNECT` on the central database (AC-4.8). Tenant work reaches central data only through Core contracts, which use the central connection (§3.4).
+- `t_<id>_app` has no `CONNECT` on the central database (AC-4.8). Tenant work reaches central data only through Core contracts, which use `tenancy.Central(ctx)` (§3.4).
 - Production never connects as a superuser.
 
 #### 3.3 Identity across the two kinds of database
@@ -202,9 +203,11 @@ func Run(ctx context.Context, tenantID int64, fn func(ctx context.Context) error
 
 #### 3.4 Central data from tenant code
 
-- The application defines a named connection `central` with the same URL as `DATABASE_URL` (`database.md#defining-more-connections`). Core contracts that tenant code calls and that need central data (entitlements, usage meters, staff summaries, the current tenant's registry entry) run their queries on `db.Connection(ctx, "central")` (`database.md#using-more-than-one-database`), which re-targets a context that is bound to a tenant pool. This is verification item B2.
+- `tenancy.Run` captures the central `*db.DB` with `db.From(ctx)` (go doc `db.From`) **before** it binds the tenant pool, and carries it in the tenant context. Core contracts that tenant code calls and that need central data (entitlements, usage meters, staff summaries, the current tenant's registry entry) run their queries on `tenancy.Central(ctx)`, which returns the context re-bound to that captured handle (go doc `DB.Context`). In production the handle is the default (central) pool; in tests it is `RefreshDatabase`'s central transaction, so central reads and writes from tenant code stay inside the test.
+- There is **no named `central` connection**. A named connection would open the URL from configuration, which in tests is the development database, outside `RefreshDatabase`'s test copy and transaction (F-001 architecture D-3, spike T-5).
 - Those contracts read or write data **about the tenant in the context only** (`tenancy.FromContext(ctx)`), never a tenant ID passed by the caller (AC-23.9).
-- Module code never names the `central` connection and never calls `db.Open`. A guard test fails on either under `modules/` (AC-23.7).
+- Module code never calls `tenancy.Central`, `db.Connection` or `db.Open`, and never names a `"central"` connection. A guard test fails on any of them under `modules/` (AC-23.7).
+- *History (amended 2026-12-03, F-001 architecture D-3):* this section first defined a named connection `central` with the same URL as `DATABASE_URL` (`database.md#defining-more-connections`), used through `db.Connection(ctx, "central")`, with verification item B2 asking whether it re-targets a tenant-bound context. B2's fallback, a captured central `*db.DB`, became the design.
 
 #### 3.5 How each F-001 guarantee is met in this layout
 
@@ -340,8 +343,7 @@ Each step is a `run.Do` and is safe to repeat (`IF EXISTS`).
 Per process:
 
 ```
-connections(process) = DB_MAX_CONNECTIONS                     (default connection: central)
-                     + MaxConnections(central)                 (named connection, §3.4)
+connections(process) = DB_MAX_CONNECTIONS                     (default connection: central; also serves tenancy.Central, §3.4)
                      + open_tenant_pools × TENANT_DB_MAX_CONNECTIONS
 open_tenant_pools   ≤ min(TENANT_POOLS_MAX, tenants active on this process)
 ```
@@ -408,7 +410,7 @@ central:  pool_size(central)
 |---|---|
 | Migration-set guard | A migration is in neither set, in both, or a central migration creates a module-prefixed or tenant-only Core table (via `laravel.Migrations`) (AC-18.1, AC-18.6) |
 | Schema comparison | After both sets are applied to test databases, a tenant table exists in the central database or a central table in a tenant database (AC-18.7). A central table is missing from the reasoned allow-list (AC-18.5). A tenant table has a `tenant_id` column. |
-| Central-access guard | Code under `modules/` names the `central` connection, calls `db.Open`, `db.Connection`, or a central `core_` model (AC-23.7) |
+| Central-access guard | Code under `modules/` calls `tenancy.Central`, `db.Open` or `db.Connection`, names a `"central"` connection, or uses a central `core_` model (AC-23.7). Amended 2026-12-03 (D-3): `tenancy.Central` replaces the named `central` connection. |
 | Module migration guard | A module's `Register` calls `app.Migrations` |
 | Job registry guard | A job or queued listener type has no `TenantID` and `tenancy.Job` and is not on the platform-job allow-list (ADR-0004, unchanged) |
 | House flag | `is_house` / `IsHouse` under `modules/` (ADR-0007) |
@@ -427,7 +429,7 @@ This is the proposed text for the "Developer checklist for multi-tenant, modular
 - Tenant data lives in the tenant's own database. Tenant tables have no `tenant_id` column, and their unique constraints and indexes are per database (`unique (sku)`). Central tables are on the central allow-list, with a reason.
 - Register tenant migrations in the tenant set (Core: `database/migrations/tenant`; modules: their exported tenant list). Never register them in `migrations.All` or with `app.Migrations`. Write every migration as expand/contract.
 - Run all tenant work inside a resolved tenant connection: requests through `tenancy.Scope` / `tenancy.ResolveHost`, jobs and queued listeners with an explicit `TenantID` and the `tenancy.Job` middleware, workflow steps, commands and `r.Background` / `db.Outside` / goroutines through `tenancy.Run`. Load route models on that connection, so another tenant's record answers 404.
-- Never query the central database from module code. Use Core contracts. Never call `db.Open` or name the `central` connection outside Core's tenancy package.
+- Never query the central database from module code. Use Core contracts. Never call `db.Open` or `tenancy.Central` outside Core (amended 2026-12-03, D-3: there is no named `central` connection).
 - Include the tenant ID in every shared key, because record IDs repeat across tenants: cache and rate-limit keys, lock names, storage paths (`tenants/{id}/...`), queue payloads, `StartOnce` keys and workflow tokens, search filters, and channel names (`t.{tenant}.…`).
 - Module code lives in `modules/<name>/internal/`, in tables prefixed `<name>_`, and is registered in the module's `Register`. Never import another module's `internal/` or query another module's tables. Use its `contract` functions or `events`.
 - Reference people through the Core Contact (`contact_id`). Never add a module-local copy of name, email or phone. Reference staff by their central user ID, without a foreign key, and read their details through a Core contract.
@@ -510,7 +512,7 @@ This is the proposed text for the "Developer checklist for multi-tenant, modular
 | # | Item | Proposed fallback |
 |---|---|---|
 | B1 | A global middleware that calls `next(r.WithContext(pool.Context(...)))` changes the context that `StartSession`, `auth.Session` and the user provider's `Find(ctx, id)` receive, so end users load from the tenant database | Storefront routes use their own login and session check on the tenant-bound context: a route middleware after `auth.Session` that re-loads the user by ID inside `tenancy.Run` and refuses a mismatch. If even that is not possible, escalate to the product owner, because end-user accounts would have to move to the central database. |
-| B2 | `db.Connection(ctx, "central")` re-targets a context that `(*db.DB).Context` has bound to a tenant pool | Core keeps a central `*db.DB` from `db.Open` with the central URL in the `TenantPools` service and uses `central.Context(ctx)` |
+| B2 | *Amended 2026-12-03 (F-001 architecture D-3).* `tenancy.Central(ctx)`, the central `*db.DB` captured with `db.From(ctx)` before the tenant binding, re-bound with `central.Context(ctx)`, reaches the central database from requests (inside the request transaction), sync jobs and commands, and the test's central transaction in tests. Spike F-001 T-5 also confirms why the named-connection design was dropped: a named `central` connection points at the development database in tests. (Originally: whether `db.Connection(ctx, "central")` re-targets a tenant-bound context.) | A central `*db.DB` opened in `services.New` from the central URL, replaced in tests by the client's transaction |
 | B3 | Pools from `db.Open` need `WithEncrypter(crypt.From(ctx))` and `WithMorphs(...)` for `crypt.Encrypted` fields and polymorphic relations (both exist in `go doc`; whether the framework already applies them to opened pools is not documented) | Always wrap opened pools; a feature test round-trips an encrypted field on a tenant database |
 | B4 | When a job's `queue:"model"` fields are re-loaded relative to its job middleware | Tenant jobs carry plain IDs and load in `Handle` (the rule in §4) |
 | B5 | `db.Migrator.Migrate` on a `db.Open` pool behaves like `migrate` (advisory lock, `migrations` table, `NoTransaction` support), and is a stable public API (it is in `go doc` but not in the guides) | Generated named connections and `./app migrate --force --database t_<id>` per tenant (`migrations.md#choosing-a-connection`) |
@@ -518,7 +520,7 @@ This is the proposed text for the "Developer checklist for multi-tenant, modular
 | B7 | The managed provider allows `CREATE DATABASE ... TEMPLATE` and `DROP DATABASE ... WITH (FORCE)` for a non-superuser `CREATEDB` role | Empty database plus `Migrator` with a schema dump; terminate sessions before `DROP DATABASE` |
 | B8 | Laravel Cloud: many databases per Postgres instance, `CREATEDB`/`CREATEROLE` for the app, per-database roles, a pooler, per-database backups, deploy-command duration for a long tenant rollout. `deployment.md` documents managed Postgres only. | Central database on Cloud; tenant clusters on a provider-managed Postgres that allows these, or self-managed (CloudNativePG) in Phase 2. A long rollout runs as a queued fan-out job started by the deploy step, gated per tenant by `schema_version`. |
 | B9 | Tests: `RefreshDatabase` only prepares the default connection; extra test databases, their transactions, and database assertions on them are not documented | `tenancytest` builds the tenant test databases with `db.Migrator` and manages their transactions itself (§9.2); assertions through a tenant-bound context |
-| B10 | Framework subsystems that store data in the default database (database session driver, database cache store, `database` queue connection, job batches, workflow store, feature flags) keep using their configured connection when the request or job context is bound to a tenant pool. `cache.md` says the database store "uses the database that `DATABASE_URL` names", which suggests yes. | Point each at the named `central` connection (`SESSION_CONNECTION`, `DB_CACHE_CONNECTION`, `DB_QUEUE_CONNECTION`, `DB_QUEUE_FAILED_CONNECTION`, `DB_WORKFLOW_CONNECTION`, `DB_FEATURE_CONNECTION`), or use Redis and Cloud queues, which are the production choices anyway (ADR-0006 §3) |
+| B10 | Framework subsystems that store data in the default database (database session driver, database cache store, `database` queue connection, job batches, workflow store, feature flags) keep using their configured connection when the request or job context is bound to a tenant pool. `cache.md` says the database store "uses the database that `DATABASE_URL` names", which suggests yes. | Point each at the central database explicitly (amended 2026-12-03, D-3: originally "the named `central` connection") (`SESSION_CONNECTION`, `DB_CACHE_CONNECTION`, `DB_QUEUE_CONNECTION`, `DB_QUEUE_FAILED_CONNECTION`, `DB_WORKFLOW_CONNECTION`, `DB_FEATURE_CONNECTION`), or use Redis and Cloud queues, which are the production choices anyway (ADR-0006 §3) |
 | B11 | Whether `r.Background` work keeps the request's database binding (`context.md#background-work` says it carries "the values you've added") | Not needed for correctness: background work re-enters `tenancy.Run` (§2.3) |
 | (kept) | ADR-0004 V4 (custom-domain TLS on Cloud), V5 (prepared statements behind PgBouncer), V6 (log values in queued listeners) | As in ADR-0004 |
 

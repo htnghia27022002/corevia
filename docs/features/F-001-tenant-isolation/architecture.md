@@ -753,7 +753,7 @@ Every task is test-first. Each one ends with `scripts/verify.sh` green and is on
 - [x] **T-26 (M)**: `tenancy.CreateDatabase`, `EnsureNotProduction`, `tenants:demo`, `scripts/setup.sh` changes, `.env.example`. (AC-21.4, 21.8)
 
 **Phase 4: guards and gate**
-- [ ] **T-27 (M)**: Migration-set and schema-comparison guards. (AC-18.1, 18.5, 18.6, 18.7)
+- [x] **T-27 (M)**: Migration-set and schema-comparison guards. (AC-18.1, 18.5, 18.6, 18.7)
 - [ ] **T-28 (M)**: Central-access, house-flag, boundary and module-migration guards, plus the `tenancytest` import ban. (AC-23.7, 16.3)
 - [ ] **T-29 (M)**: Job registry guard and the empty `jobs.PlatformJobs`; Core dispatcher guard (`dispatch_test.go`) with its empty platform-dispatch allow-list and fixture case. (AC-6.6, 6.2)
 - [ ] **T-30 (S)**: Coverage gate. (AC-20.1, 20.2)

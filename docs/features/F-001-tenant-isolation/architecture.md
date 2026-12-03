@@ -668,11 +668,11 @@ The self-check (AC-4.6) is not a separate guard. `tenancytest` runs it every tim
 - new job `isolation-roles`, with the same Postgres 16 service:
   1. `psql -f scripts/ci/roles.sql` as superuser. It creates:
      - `app_central` (LOGIN, no `CREATEDB`/`CREATEROLE`);
-     - `central_migrator` (owner of database `ecom_roles`);
+     - `central_migrator` (owner of database `corevia_roles`);
      - `tenant_migrator`;
      - `tenant_provisioner` (LOGIN `CREATEDB` `CREATEROLE`, not superuser);
 
-     then runs `REVOKE CONNECT ON DATABASE ecom_roles FROM PUBLIC; GRANT CONNECT … TO app_central, central_migrator`;
+     then runs `REVOKE CONNECT ON DATABASE corevia_roles FROM PUBLIC; GRANT CONNECT … TO app_central, central_migrator`;
   2. `go run . migrate --force` as `central_migrator`;
   3. `go test -tags roles ./tests/roles/...` with `DATABASE_URL` set to `app_central`, `TENANT_PROVISIONER_URL`, `TENANT_MIGRATOR_*` and `TENANT_DB_SECRET_V1`.
 

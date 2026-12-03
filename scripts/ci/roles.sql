@@ -1,7 +1,7 @@
 -- Roles and the central database of the role-refusal suite (tests/roles, F-001 §10, DV-5).
 -- Run as a superuser by scripts/ci/roles.sh, which passes the passwords as psql variables:
 --   psql -v app_password=… -v central_password=… -v migrator_password=… -v provisioner_password=… -f roles.sql
--- Idempotent: a rerun resets the passwords and recreates ecom_roles empty.
+-- Idempotent: a rerun resets the passwords and recreates corevia_roles empty.
 \set ON_ERROR_STOP on
 
 select format('create role %I', name)
@@ -23,13 +23,13 @@ alter role tenant_provisioner login nosuperuser createdb createrole password :'p
 grant tenant_migrator to tenant_provisioner with set true, inherit false;
 grant pg_signal_backend to tenant_migrator;
 
-drop database if exists ecom_roles with (force);
-create database ecom_roles owner central_migrator;
+drop database if exists corevia_roles with (force);
+create database corevia_roles owner central_migrator;
 
-revoke connect, temporary on database ecom_roles from public;
-grant connect on database ecom_roles to app_central, central_migrator;
+revoke connect, temporary on database corevia_roles from public;
+grant connect on database corevia_roles to app_central, central_migrator;
 
-\connect ecom_roles
+\connect corevia_roles
 alter default privileges for role central_migrator in schema public
 	grant select, insert, update, delete on tables to app_central;
 alter default privileges for role central_migrator in schema public

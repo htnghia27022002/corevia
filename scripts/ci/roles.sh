@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Role-refusal suite (F-001 §10, C-1): creates the non-superuser roles and the ecom_roles central
+# Role-refusal suite (F-001 §10, C-1): creates the non-superuser roles and the corevia_roles central
 # database with scripts/ci/roles.sql, migrates it as central_migrator, then runs tests/roles as
 # app_central. Needs a superuser at ROLES_ADMIN_URL (default: DATABASE_URL, then .env's).
 set -euo pipefail
@@ -19,9 +19,9 @@ PGOPTIONS="-c client_min_messages=warning" psql "$admin" -q -X \
   -v migrator_password="$migrator" -v provisioner_password="$provisioner" \
   -f scripts/ci/roles.sql >/dev/null
 
-DATABASE_URL="postgres://central_migrator:$central@$server/ecom_roles" go run . migrate --force -q
+DATABASE_URL="postgres://central_migrator:$central@$server/corevia_roles" go run . migrate --force -q
 
-DATABASE_URL="postgres://app_central:$app@$server/ecom_roles" \
+DATABASE_URL="postgres://app_central:$app@$server/corevia_roles" \
 TENANT_PROVISIONER_URL="postgres://tenant_provisioner:$provisioner@$server/postgres" \
 TENANT_MIGRATOR_USER=tenant_migrator TENANT_MIGRATOR_PASSWORD="$migrator" \
 TENANT_DB_SECRET_V1="$(secret)" \

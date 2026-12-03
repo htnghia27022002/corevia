@@ -2,14 +2,14 @@
 feature: F-001-tenant-isolation
 title: Tenant model and data isolation
 stage: requirements
-status: draft            # draft | approved
+status: approved         # draft | approved
 owner: business-analyst
 updated: 2026-12-03
 ---
 
 # F-001 Tenant model and data isolation — Requirements
 
-Catalogue item **COR-01** (Must, MVP, milestone M1, first item in the delivery order). Constraints: ADR-0004 (tenancy, accepted; its data-placement parts, meaning the shared pool, row-level security and a tenant column on every row, are superseded by ADR-0008), ADR-0005 (modules, accepted), ADR-0006 (deployment, accepted), ADR-0007 (control plane and house tenant, accepted), **ADR-0008 (database per tenant, being written by the architect)**. Identity rules: D17 / Q33 (accepted as proposed on 2026-12-03).
+Catalogue item **COR-01** (Must, MVP, milestone M1, first item in the delivery order). Constraints: ADR-0004 (tenancy, accepted; its data-placement parts, meaning the shared pool, row-level security and a tenant column on every row, are superseded by ADR-0008), ADR-0005 (modules, accepted), ADR-0006 (deployment, accepted), ADR-0007 (control plane and house tenant, accepted), **ADR-0008 (central database and one database per tenant, accepted)**. Identity rules: D17 / Q33 (accepted as proposed on 2026-12-03).
 
 **Database layout (product-owner decision, 2026-12-03, Q-10).** One **central database** plus one **tenant database** per tenant, from day one.
 - The central database holds the control plane: the tenant registry, domains, plans, entitlements, operators, and staff identities with their memberships.
@@ -36,7 +36,7 @@ These requirements describe the observable behaviour this layout must deliver. H
   - **Every deploy brings 100 % of tenant databases to the release schema, or names each tenant that failed** (leading, US-24 rollout report).
   - **Adding isolation proof to a new resource takes one helper call** in its feature test, plus the fixture that creates the record (leading, checked in review of the first three features after F-001).
   - **Isolation overhead stays within the budget** in §7, measured by the ADR-0006 load test before the first paying tenant (leading).
-- **Sizing note.** This is a large foundation item (24 stories). If it does not fit one pass, the proposed split is:
+- **Split (decided by the product owner at G1, 2026-12-03).** F-001 is delivered in two halves:
   - **F-001a** (US-1 to US-7, US-14 to US-21, US-23 and US-24): the tenant model, the tenant databases and their resolution, background work, creating tenant databases for tests and seeds, the schema rollout, and the test tooling. US-24 belongs here because the second feature that adds a tenant migration already needs it.
   - **F-001b** (US-8 to US-13 and US-22): cache, files, broadcasts, search, logs and traces, which are shared infrastructure that separate databases do not protect.
   - Both halves are Must for M1, except the Should stories.
@@ -117,7 +117,7 @@ These requirements describe the observable behaviour this layout must deliver. H
 | US-21 | platform developer | a minimal way to create tenants, each with its own database at the current schema, in tests and local seeds | I can write isolation tests before production provisioning (COR-05) exists | Must |
 | US-22 | platform operator | attempts to use tenant data without a tenant, or to reach another database, to be logged | silent fail-closed results do not hide bugs | Should |
 | US-23 | tenant admin | my tenant's data to live in its own database, and work for my tenant to stop rather than use any other database when mine cannot be resolved or reached | no misconfiguration or outage can put my data in, or serve it from, the wrong place | Must |
-| US-24 | platform operator | every tenant database brought to the release's schema on deploy, tenant by tenant, with each tenant's schema version visible | one failing tenant does not block the others, and I know exactly which tenants are behind | Must *(assumption, Q-11)* |
+| US-24 | platform operator | every tenant database brought to the release's schema on deploy, tenant by tenant, with each tenant's schema version visible | one failing tenant does not block the others, and I know exactly which tenants are behind | Must *(Q-11: confirmed)* |
 
 ## 5. Acceptance criteria
 
@@ -297,12 +297,12 @@ End-user accounts live in their tenant's database. Staff identities, operators a
 - **AC-23.8** — Given a unit of work in tenant A's context, When code queries a central table (for example the tenant registry) through the tenant's database access, Then the query fails and no central data is returned.
 - **AC-23.9** — Given a platform contract that reads control-plane data about the current tenant (for example its registry entry), When it is called in tenant A's context, Then it returns data about tenant A only, never about another tenant.
 
-### US-24 Schema rollout across tenant databases *(assumption, Q-11)*
+### US-24 Schema rollout across tenant databases *(Q-11: confirmed)*
 - **AC-24.1** — Given tenants A (active) and C (suspended) whose databases are at tenant schema version n, and a release that adds tenant migration n+1, When the schema rollout runs, Then both tenant databases are at version n+1 and the central database is not changed by tenant migrations.
 - **AC-24.2** — Given tenants A and B at version n and a migration n+1 that fails for tenant A, When the schema rollout runs, Then tenant B's database is at version n+1, tenant A's database is still at version n with no part of migration n+1 applied, and the rollout ends with a non-zero status and a report that names tenant A and the failed migration.
 - **AC-24.3** — Given a finished rollout, When the operator lists tenant schema versions through the console command, Then every tenant appears with its identifier, its schema version and a status of current, behind or failed.
 - **AC-24.4** — Given a rollout that left tenant A failed and tenant B current, When the rollout runs again after the fault is fixed, Then only tenant A is migrated and tenant B's database is unchanged; and when it runs once more, Then nothing changes and every tenant is reported current.
-- **AC-24.5** — Given tenant A's database is behind the schema version the running release needs, When a request arrives in tenant A's context, Then the response is a neutral error and no tenant A data is written, while requests for current tenants succeed. *(assumption, Q-11)*
+- **AC-24.5** — Given tenant A's database is behind the schema version the running release needs, When a request arrives in tenant A's context, Then the response is a neutral error and no tenant A data is written, while requests for current tenants succeed. *(Q-11: confirmed)*
 
 ## 6. Business rules & data
 
@@ -339,8 +339,8 @@ Data to store (conceptual, not a schema; `domain-model.md` §3 is the reference)
 
 ## 7. Non-functional requirements
 
-- **Scale target (assumption, Q-12).** The design must hold for **200 tenant databases per deployment**, of which up to **50 are active at the same time**. This is ten times the year-one estimate (under 20 tenants, Q20), so the layout is not revisited soon after launch.
-- **Performance (budget, assumption, Q-3 and Q-12).**
+- **Scale target (Q-12: confirmed).** The design must hold for **200 tenant databases per deployment**, of which up to **50 are active at the same time**. This is ten times the year-one estimate (under 20 tenants, Q20), so the layout is not revisited soon after launch.
+- **Performance (budget, assumption, Q-3; Q-12 confirmed).**
   - Establishing the tenant context for a tenant whose database is already open in the process adds at most **2 ms at p95** of server time per request, job or workflow step, and at most **one extra database round trip** per unit of work.
   - The **first** unit of work for a tenant whose database is not yet open in the process adds at most **100 ms at p95** of server time (Q-12).
   - With isolation on, the p95 latency of the reference tenant-scoped route rises by at most **5 %** compared with the same route without isolation, at the Q20 baseline load (under 20 tenants, under 100 orders per tenant per day, under 500 simultaneous exam takers).
@@ -384,7 +384,7 @@ Data to store (conceptual, not a schema; `domain-model.md` §3 is the reference)
 
 | # | Question | Who answers | Answer |
 |---|---|---|---|
-| Q-1 | **Blocks G1.** **Identity scope of F-001.** US-17 needs identity kinds (operator, staff, end user), end-user accounts in each tenant database and staff memberships in the central database to exist as data, but the sign-in, invitation and registration flows belong to COR-03, ADM-01 and CUS-01. Does F-001 deliver this identity data and its isolation rules (no screens, no sign-in), or do the US-17 ACs move to ADM-01 and CUS-01? *Assumed: F-001 delivers them, because the isolation helper and the channel checks (US-10) need them, and it settles A-2 early.* | Product owner, with the tech lead | |
+| Q-1 | **Blocks G1.** **Identity scope of F-001.** US-17 needs identity kinds (operator, staff, end user), end-user accounts in each tenant database and staff memberships in the central database to exist as data, but the sign-in, invitation and registration flows belong to COR-03, ADM-01 and CUS-01. Does F-001 deliver this identity data and its isolation rules (no screens, no sign-in), or do the US-17 ACs move to ADM-01 and CUS-01? *Assumed: F-001 delivers them, because the isolation helper and the channel checks (US-10) need them, and it settles A-2 early.* | Product owner, with the tech lead | Yes (product owner, 2026-12-03). F-001 delivers the identity data and its isolation rules, without screens or sign-in. |
 | Q-2 | End-user accounts and defence in depth: must end-user accounts get the same protection as other tenant data? | Product owner, with the tech lead | **Answered 2026-12-03 by the Q-10 layout.** Customer and learner accounts live in the tenant's database, so they get the same protection as all other tenant data. `domain-model.md` A-2 (one platform-level identity store with end users in it) is superseded for end users; staff identities and operators stay central. |
 | Q-3 | Confirm the overhead budget in §7: at most 2 ms at p95 and one extra database round trip per unit of work for an open tenant database, and at most 5 % p95 regression on the reference route. | Product owner, with the tech lead | |
 | Q-4 | Should fail-closed events in production (US-22) also raise an alert to whoever is on call, or only be logged and counted? *Assumed: logged and counted; an alert when an attempt to reach another tenant's database or the central database is refused (AC-22.2), because it means a bug that the application layer missed; and an alert when a tenant database is unreachable or a rollout fails, because that tenant is down.* | Product owner, with the tech lead | |
@@ -394,11 +394,11 @@ Data to store (conceptual, not a schema; `domain-model.md` §3 is the reference)
 | Q-8 | Until COR-05 exists, local and preview environments seed their demo tenants (ADR-0006), with their databases, through the US-21 creation path. Do they switch to `ProvisionTenant` when COR-05 lands? *Assumed: yes. US-21 then stays for tests only.* | Tech lead | |
 | Q-9 | Log lines and traces carry tenant identifiers and are shipped to an observability provider. Is that provider on the sub-processor list (Q13)? *Assumed: yes. A tenant identifier is not personal data, but the logs may hold other data.* | Legal | |
 | Q-10 | Database layout: shared pool, database per tenant, or a hybrid? | Product owner, with the tech lead | **Answered 2026-12-03.** One central database plus one database per tenant, from day one. The central database holds the control plane (tenant registry, domains, plans, entitlements, operators, staff identities with memberships). Each tenant database holds all of that tenant's data, including customer and learner accounts, with no tenant column. The app finds each tenant's database through the central registry. Recorded in ADR-0008; ADR-0004's data-placement parts are superseded. |
-| Q-11 | **Decide at G1 (approving this document accepts the proposal).** **Schema rollout scope.** Proposed: rollout is a Must story inside F-001 (US-24, in F-001a), not a separate item, because the second feature that adds a tenant migration already needs it, and US-21 and US-18 build the same tenant-migration machinery. The alternative is a new Core item owned by the product manager, delivered before the first feature that adds a tenant migration. Also confirm AC-24.5: a tenant whose database is behind the release's schema gets a neutral error until its rollout succeeds, rather than running new code against an old schema. | Product owner, with the tech lead | |
-| Q-12 | **Needed before stage 2; the assumed values are used if there is no answer.** Confirm the scale and performance targets in §7: 200 tenant databases per deployment with up to 50 active at once; at most 100 ms at p95 added for a tenant's first unit of work in a process; a rollout of 200 tenants within 10 minutes; at most 1 s at p95 to create a test tenant with its database. | Product owner, with the tech lead | |
+| Q-11 | **Decide at G1 (approving this document accepts the proposal).** **Schema rollout scope.** Proposed: rollout is a Must story inside F-001 (US-24, in F-001a), not a separate item, because the second feature that adds a tenant migration already needs it, and US-21 and US-18 build the same tenant-migration machinery. The alternative is a new Core item owned by the product manager, delivered before the first feature that adds a tenant migration. Also confirm AC-24.5: a tenant whose database is behind the release's schema gets a neutral error until its rollout succeeds, rather than running new code against an old schema. | Product owner, with the tech lead | Yes (product owner, 2026-12-03). The schema rollout stays in F-001 as US-24 (F-001a), and AC-24.5 is confirmed. |
+| Q-12 | **Needed before stage 2; the assumed values are used if there is no answer.** Confirm the scale and performance targets in §7: 200 tenant databases per deployment with up to 50 active at once; at most 100 ms at p95 added for a tenant's first unit of work in a process; a rollout of 200 tenants within 10 minutes; at most 1 s at p95 to create a test tenant with its database. | Product owner, with the tech lead | Accepted (product owner, 2026-12-03). The targets in §7 apply as written. |
 | Q-13 | What does the neutral error for a tenant whose database is missing, unreachable or behind look like to a shopper or learner? *Assumed: `503` "temporarily unavailable", the same for every tenant, because a `404` would tell visitors and search engines that the shop does not exist. COR-02 owns the page itself.* | Product owner | |
 | Q-14 | AC-4.8 assumes that the database access used for tenant work cannot read the central database at all, so central data reaches tenant work only through platform contracts. Is that workable, or must tenant work read some central data directly (in which case AC-4.8 is withdrawn and AC-23.7 and AC-23.8 remain the only controls)? *Assumed: workable.* | Tech lead (ADR-0008) | |
 | Q-15 | **Catalogue follow-ups for the product manager (not blocking F-001).** COR-23 "Dedicated database (silo) tenants" assumes a shared pool and no longer fits: reword it (for example as placing a tenant database on a dedicated server or region, for data residency, Q31) or retire it. COR-15 and COR-16 now own per-tenant backup, restore, export and deletion as database-level operations (BR-18); their wording and `domain-model.md` A-2 need updating. The glossary needs "central database" and "tenant database". | Product manager | |
 
 ## 10. Approval
-- [ ] Approved by the product owner (set `status: approved` once approved)
+- [x] Approved by the product owner on 2026-12-03 (G1), with Q-1 yes, Q-11 yes, Q-12 accepted, and the F-001a / F-001b split.

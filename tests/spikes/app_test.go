@@ -51,7 +51,8 @@ func (s *spikeTenants) bind(ctx context.Context, id int64) (context.Context, err
 		return nil, errSpikeNoTenant
 	}
 
-	return conn.Context(ctx), nil
+	// Concurrent requests share one tenant test transaction; their nested transactions must take turns...
+	return db.Concurrent(conn.Context(ctx)), nil
 }
 
 type newProbe struct {

@@ -191,7 +191,7 @@ Left in place for the final D-14 cleanup.
 - `b3_opened_pool_test.go` (B3): superseded by `TestLeasesCarryTheApplicationsEncrypter` and the logger assertion in `TestNoErrorOrLogLineContainsCredentialsOrTheURL` (`tenancy/pools/pools_test.go`).
 - `b9_test_databases_test.go`: `TestB9TenantTestTransactionsMustBeAsCommitted` is superseded by `TestAfterCommitWorkRunsInATenantTestTransaction`. `TestB9ConcurrentRequestsInOneTest` is superseded for units by `TestConcurrentUnitsShareATenantTestTransaction`; the request form comes with T-16/T-22. `TestB9TenantTransactionsAreReachedByEveryEntryPoint` stays until T-16 to T-20 cover each entry point, and `TestB9OutsideStays…` until T-18 (AC-6.7).
 - `b2_central_handle_test.go`: the captured-handle mechanism is covered for direct `Run` by `TestCentralReachesTheDatabaseTheUnitWasEnteredFrom` and `TestPlatformCodeReadsTheRegistryWithoutATenant`. The entry-point forms stay until T-16 to T-20. `TestB2NamedCentralConnectionIsOutsideTheTestTransaction` is evidence for D-3 only and is deleted at D-14.
-- `b5_migrator_test.go` stays until T-24. `b1_session_binding_test.go` is superseded by AC-17.4 and AC-17.9 (T-17); it stays only because `b10_stores_test.go` reuses its `hostBinding`, until the D-14 cleanup. The others are untouched.
+- `b5_migrator_test.go` stays until T-24. `b1_session_binding_test.go` was deleted in T-17: AC-17.4 and AC-17.9 cover it through the real `ResolveHost` and `Realm`, and with `Realm` in the web group its stand-in binding no longer matched the real realm check. Its `hostBinding` moved into `b10_stores_test.go`, its last user. The others are untouched.
 
 ## Notes for later tasks
 - **Roles in CI.**

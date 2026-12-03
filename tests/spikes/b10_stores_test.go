@@ -3,6 +3,8 @@ package spikes_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -124,4 +126,23 @@ func TestB10DatabaseStoresIgnoreTheTenantBinding(t *testing.T) {
 
 func schemaHasTable(pool *db.DB, table string) (bool, error) {
 	return db.Table("information_schema.tables").WhereEq("table_name", table).WhereEq("table_schema", "public").Exists(pool.Context(context.Background()))
+}
+
+type realmKey struct{}
+
+// hostBinding stands in for tenancy.ResolveHost: <slug>.tenant.test binds the slug's pool.
+func hostBinding(pools map[string]*db.DB) web.Middleware {
+	return web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		slug, ok := strings.CutSuffix(r.Hostname(), ".tenant.test")
+		if !ok {
+			return next(r)
+		}
+		pool, ok := pools[slug]
+		if !ok {
+			return web.Abort(http.StatusNotFound)
+		}
+
+		ctx := context.WithValue(pool.Context(r), realmKey{}, "tenant:"+slug)
+		return next(r.WithContext(ctx))
+	})
 }

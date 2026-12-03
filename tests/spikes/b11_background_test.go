@@ -62,7 +62,7 @@ func b11Routes(o *observations, release chan struct{}) func(route *routing.Route
 }
 
 // B11 (T-8): which tenant binding background work started from a tenant request sees.
-func TestB11BackgroundWorkKeepsTheTenantPoolButNotItsTransaction(t *testing.T) {
+func TestB11BackgroundWorkKeepsTheTenantBinding(t *testing.T) {
 	o := newObservations()
 	release := make(chan struct{})
 	client := newClient(t, spikeApp(b11Routes(o, release)))
@@ -74,29 +74,43 @@ func TestB11BackgroundWorkKeepsTheTenantPoolButNotItsTransaction(t *testing.T) {
 	poolDB := currentDatabase(t, pool.Context(context.Background()))
 	txDB := currentDatabase(t, tx.Context(context.Background()))
 
+	pooled := "database=" + poolDB + " in-transaction=false probes=0"
+	inTestTx := "database=" + txDB + " in-transaction=true probes=0"
 	for _, tc := range []struct {
-		tenant   string
-		database string
-	}{{"1", poolDB}, {"2", txDB}} {
+		tenant  string
+		handler string
+		want    map[string]string
+	}{
+		// Production shape: the work keeps the tenant pool and drops the request transaction.
+		{"1", "database=" + poolDB + " in-transaction=true probes=0", map[string]string{
+			"db.Outside":                          pooled,
+			"r.Background":                        pooled,
+			"laravel.Background":                  pooled,
+			"goroutine with r after the response": "context: context canceled",
+		}},
+		// Test transaction (AsCommitted): like RefreshDatabase, everything stays in the test transaction,
+		// and db.Outside inside a nested transaction fails exactly as it does on the central test database.
+		{"2", inTestTx, map[string]string{
+			"db.Outside":                          "error: " + db.ErrSavepointOpen.Error(),
+			"r.Background":                        inTestTx,
+			"laravel.Background":                  inTestTx,
+			"goroutine with r after the response": "error: " + db.ErrTransactionEnded.Error(),
+		}},
+	} {
 		t.Run("tenant "+tc.tenant, func(t *testing.T) {
 			client.Post("/_b11/t/"+tc.tenant+"/background", nil).AssertOK()
 			close(release)
 			release = make(chan struct{})
 			waitFor(t, o, 5)
 
-			for _, name := range []string{"handler", "db.Outside", "r.Background", "laravel.Background", "goroutine with r after the response"} {
+			if got := o.get("handler"); got != tc.handler {
+				t.Errorf("handler saw %q, want %q", got, tc.handler)
+			}
+			for name, want := range tc.want {
 				t.Logf("%-38s %s", name+":", o.get(name))
-			}
-			if got := o.get("handler"); got != "database="+tc.database+" in-transaction=true probes=0" {
-				t.Errorf("handler saw %q", got)
-			}
-			for _, name := range []string{"db.Outside", "r.Background", "laravel.Background"} {
-				if got := o.get(name); got != "database="+tc.database+" in-transaction=false probes=0" {
-					t.Errorf("%s saw %q, want the tenant's own database outside the transaction", name, got)
+				if got := o.get(name); got != want {
+					t.Errorf("%s saw %q, want %q", name, got, want)
 				}
-			}
-			if got := o.get("goroutine with r after the response"); got != "context: context canceled" {
-				t.Errorf("goroutine after the response saw %q, want a cancelled context", got)
 			}
 		})
 	}

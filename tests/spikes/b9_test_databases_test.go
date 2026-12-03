@@ -11,12 +11,22 @@ import (
 
 	"go.laravel.com/db"
 	"go.laravel.com/model"
+	"go.laravel.com/queue"
+	"go.laravel.com/queuetest"
 	"go.laravel.com/workflowtest"
 )
 
 // tenantTransaction opens a migrated spike tenant database with statement savepoints
 // and returns a transaction on it that rolls back at cleanup, as tenancytest's tx mode would.
+// Like RefreshDatabase, it marks the transaction AsCommitted so after-commit work runs.
 func tenantTransaction(t *testing.T, ctx context.Context, suffix string) (pool, tx *db.DB) {
+	t.Helper()
+
+	pool, tx = rawTenantTransaction(t, ctx, suffix)
+	return pool, tx.AsCommitted()
+}
+
+func rawTenantTransaction(t *testing.T, ctx context.Context, suffix string) (pool, tx *db.DB) {
 	t.Helper()
 
 	pool = tenantDatabase(t, ctx, suffix, db.Config{MaxConnections: 2, StatementSavepoints: true})
@@ -27,6 +37,31 @@ func tenantTransaction(t *testing.T, ctx context.Context, suffix string) (pool, 
 	t.Cleanup(func() { tx.Rollback(context.Background()) })
 
 	return pool, tx
+}
+
+// B9 (T-3): after-commit work (queue.Dispatch, r.Background, laravel.Background, workflow.Start)
+// inside a tenant test transaction runs only when that transaction is AsCommitted.
+func TestB9TenantTestTransactionsMustBeAsCommitted(t *testing.T) {
+	client := newClient(t, spikeApp(nil))
+	ctx := client.Context()
+	queued := queuetest.New(client)
+	_, raw := rawTenantTransaction(t, ctx, "b9raw")
+	_, committed := tenantTransaction(t, ctx, "b9ac")
+
+	dispatch := func(tx *db.DB, slug string) {
+		err := db.Transaction(tx.Context(ctx), func(ctx context.Context) error {
+			_, err := queue.Dispatch(ctx, touchJob{TenantID: 1, Slug: slug})
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dispatch(raw, "raw")
+	dispatch(committed, "as-committed")
+
+	queued.AssertNotPushed(func(job queuetest.Job[touchJob]) bool { return job.Job.Slug == "raw" })
+	queued.AssertPushed(func(job queuetest.Job[touchJob]) bool { return job.Job.Slug == "as-committed" })
 }
 
 // B9 (T-3): per-tenant test transactions beside RefreshDatabase, reached through a replaced service.
@@ -72,24 +107,28 @@ func TestB9TenantTransactionsAreReachedByEveryEntryPoint(t *testing.T) {
 	}
 }
 
-// B9 (T-3): db.Outside on a context bound to a tenant test transaction.
-func TestB9OutsideLeavesATenantTestTransaction(t *testing.T) {
+// B9 (T-3): db.Outside leaves a raw tenant test transaction but stays inside an AsCommitted one,
+// matching RefreshDatabase's central test transaction.
+func TestB9OutsideStaysInsideAnAsCommittedTenantTestTransaction(t *testing.T) {
 	client := newClient(t)
 	ctx := client.Context()
-	pool, tx := tenantTransaction(t, ctx, "b9o")
-	outsideTx := pool.Context(context.Background())
 
-	if err := model.Create(db.Outside(tx.Context(ctx)), &probe{Slug: "outside", Name: "outside"}); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name      string
+		open      func(t *testing.T, ctx context.Context, suffix string) (*db.DB, *db.DB)
+		committed int
+	}{{"raw", rawTenantTransaction, 1}, {"as-committed", tenantTransaction, 0}} {
+		pool, tx := tc.open(t, ctx, "b9o"+strings.ReplaceAll(tc.name, "-", ""))
+		if err := model.Create(db.Outside(tx.Context(ctx)), &probe{Slug: "outside", Name: tc.name}); err != nil {
+			t.Fatal(err)
+		}
+		committed := count(t, pool.Context(context.Background()), "spike_probes")
+		t.Logf("%s: rows committed through db.Outside = %d, visible in the transaction = %d", tc.name, committed, count(t, tx.Context(ctx), "spike_probes"))
+		if committed != tc.committed {
+			t.Errorf("%s: committed rows = %d, want %d", tc.name, committed, tc.committed)
+		}
 	}
 
-	committed := count(t, outsideTx, "spike_probes")
-	t.Logf("rows committed through db.Outside on a tenant test transaction: %d", committed)
-	if committed != 1 {
-		t.Errorf("db.Outside stayed inside the tenant test transaction (committed = %d)", committed)
-	}
-
-	// RefreshDatabase keeps db.Outside inside the central test transaction (go doc RefreshDatabase).
 	if db.From(db.Outside(ctx)) != db.From(ctx) {
 		t.Error("db.Outside left the central test transaction")
 	}

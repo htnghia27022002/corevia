@@ -4,7 +4,14 @@ Owned by the `product-manager` agent. This is the complete list of candidate fea
 
 The product owner reviews this catalogue and fills in the "Decision" column. The delivery backlog (`backlog.md`) and all further documentation are derived from the approved catalogue. Nothing in this file is approved yet, except the strategic decisions marked "Decided" below.
 
-## Changes in this revision (2026-12-03: per-tenant workers, queues and file storage, managed from the control plane)
+## Changes in this revision (2026-12-03: NATS JetStream as the production queue backend)
+
+One product-owner decision, **D25** (see "Decisions behind the MVP"), status **Decided**: the production queue backend is **NATS JetStream**, recorded by the tech-architect in **ADR-0010**, which supersedes the queue-backend choices of ADR-0006 (Laravel Cloud managed queues in Phase 1, Redis or SQS in Phase 2) and ADR-0009 (Amazon SQS in Phase 2). Everything backend-neutral in ADR-0009 and D24 stays: lanes, the Core dispatcher, per-tenant limits, the circuit breaker and the critical class.
+- **New MVP item (1)**: **COR-36** "NATS JetStream queue driver, cluster and critical-job outbox" (Must, M1), placed right before COR-29. The MVP grows from 50 to 51 items. **The transactional outbox for critical jobs is placed in COR-36, not COR-29** (reasons in the COR-36 row and in D25).
+- **Changed dependencies**: COR-29 now depends on COR-36 (tenant subjects and exact per-tenant counts). COR-31 no longer depends on the Laravel Cloud failed-jobs dashboard (ADR-0009 B13 is removed: failed jobs land in our own table on every host). COR-32 reads queue depth from the driver. COR-33 now means a stream and consumers per lane rather than SQS queues.
+- New MVP staging run (h): queue-backend resilience. New open questions **Q52** (Phase 1 hosting with NATS, ADR-0010 B28) and **Q53** (managed or self-hosted NATS, and its cost).
+
+## Previous revision (2026-12-03: per-tenant workers, queues and file storage, managed from the control plane)
 
 One product-owner direction, **D24** (see "Decisions behind the MVP"), status **Decided** (ADR-0009 accepted 2026-12-03): the direction comes from the product owner, and the tech-architect designs it in **ADR-0009** "Per-tenant workers, queues and file storage, managed from the control plane". The product owner asked that workers, queues and S3 storage be visible and configurable per plan from the central side, and that **a problem in one tenant must not affect other tenants**. D23 isolates tenant *data*; D24 isolates tenant *runtime*: background work and files.
 - **New MVP items (3)**, each justified in D24: **COR-28** tenant infrastructure profile and plan limits, **COR-29** per-tenant queue fairness, limits and circuit breaker, **COR-30** per-tenant file storage on the tenant prefix with quota and usage metering. The MVP grows from 47 to 50 items. COR-30 is the first of the three to cut if the MVP must shrink (it moves to the top of R2a).
@@ -13,7 +20,7 @@ One product-owner direction, **D24** (see "Decisions behind the MVP"), status **
 - **Extended, not duplicated**: COR-09 (tenant self-view of usage against every profile limit), COR-14 (background work moves to COR-29), COR-15 and COR-16 (export and purge follow the tenant's storage placement and include its queued work), COR-23 (placement is recorded in the profile), COR-26 (storage and job counts become platform meters). COR-03 and COR-04 are unchanged: the console pages and the plan defaults belong to COR-28.
 - New MVP staging run (g). New open questions Q47–Q51.
 
-## Previous revision (2026-12-03: central database plus one database per tenant)
+## Earlier revision (2026-12-03: central database plus one database per tenant)
 
 One product-owner decision, **D23** (see "Decisions behind the MVP"), recorded by the tech-architect in **ADR-0008**:
 - **Database layout.** One **central database** holds the control plane (tenant registry with the location of each tenant's database, domains, plans, entitlements, operators, staff identities with memberships, billing, platform audit, usage metrics). Each tenant has its own **tenant database** for all of its data, including customer and learner accounts. Tenant databases have no `tenant_id`; the application loads the right database from the central registry. This supersedes the data-placement part of D9 and ADR-0004 (pooled database with row-level security by default, silo for enterprise).
@@ -85,7 +92,7 @@ The control plane (operator console, tenant registry, plans, tenant infrastructu
 
 | Domain | Prefix | Module | Items | MVP | R2 | R3+ | SS | Later |
 |---|---|---|---|---|---|---|---|---|
-| Platform Core (SaaS) | COR | Core | 34 | 11 | 16 | 7 | 0 | 0 |
+| Platform Core (SaaS) | COR | Core | 35 | 12 | 16 | 7 | 0 | 0 |
 | Self-service signup | SIGN | Core | 12 | 0 | 0 | 0 | 12 | 0 |
 | Tenant configuration and product types | PLT | Core / Commerce | 19 | 7 | 7 | 5 | 0 | 0 |
 | Storefront | SF | Commerce | 13 | 5 | 5 | 3 | 0 | 0 |
@@ -105,11 +112,11 @@ The control plane (operator console, tenant registry, plans, tenant infrastructu
 | CRM (future) | CRM | CRM | 9 | 0 | 0 | 4 | 0 | 5 |
 | Transport management (future) | TMS | TMS | 9 | 0 | 0 | 0 | 0 | 9 |
 | Ticketing (future) | TKT | Ticketing | 9 | 0 | 0 | 6 | 0 | 3 |
-| **Total** | | | **257** | **50** | **91** | **87** | **12** | **17** |
+| **Total** | | | **258** | **51** | **91** | **87** | **12** | **17** |
 
-By priority: **53 Must** (all 50 MVP items, plus ADM-02, PLT-07 and COR-08 in R2), **125 Should** and **79 Could**.
+By priority: **54 Must** (all 51 MVP items, plus ADM-02, PLT-07 and COR-08 in R2), **125 Should** and **79 Could**.
 
-By roadmap wave: **MVP 50**, **R2 91**, **R3 25** (the R3+ Should items), **SS 12** (self-service, after R3) and **Later 79** (the R3+ Could items and the rows marked Later, unscheduled).
+By roadmap wave: **MVP 51**, **R2 91**, **R3 25** (the R3+ Should items), **SS 12** (self-service, after R3) and **Later 79** (the R3+ Could items and the rows marked Later, unscheduled).
 
 ## Decisions behind the MVP
 

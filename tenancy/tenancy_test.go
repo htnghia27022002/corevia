@@ -259,3 +259,16 @@ func TestSentinelErrorsCarryNeutralStatuses(t *testing.T) {
 		}
 	}
 }
+
+// AC-6.3
+func TestTheJobMiddlewareFailsAJobWithoutATenantBeforeItRuns(t *testing.T) {
+	ran := false
+	err := tenancy.Job(tenancy.None)(context.Background(), func(context.Context) error {
+		ran = true
+		return nil
+	})
+
+	if ran || !errors.Is(err, tenancy.ErrNoTenant) {
+		t.Errorf("Job(None) = %v, ran = %v; want ErrNoTenant without running", err, ran)
+	}
+}

@@ -740,7 +740,7 @@ Every task is test-first. Each one ends with `scripts/verify.sh` green and is on
 **Phase 2: entry points**
 - [x] **T-16 (L)**: Fixture (probes migration, routes, handlers, `NewProbe`), `tenancy.Scope` with the one-query tenant + membership lookup, request transaction, `tenancy.RenderError` in `Options.Errors`; request tests. (AC-2.4, 3.1–3.7, 5.1, 5.2, 23.3, 23.5, 24.5)
 - [x] **T-17 (M)**: Identity: `ResolveHost`, `Realm` (in the web group after `auth.Session`), `MarkRealm`, fixture login and `me` routes, staff and end-user helpers; identity tests. (AC-17.1–17.10)
-- [ ] **T-18 (L)**: Core dispatcher (`Scoped`, `Dispatch`, `Bulk`, `StartWorkflow`, `StartWorkflowOnce`), `tenancy.Job`, fixture job and queued listener, background-work test per C-10, unreachable-database job behaviour. (AC-1.6 dispatch variant, 6.1–6.4, 6.7, 23.6)
+- [x] **T-18 (L)**: Core dispatcher (`Scoped`, `Dispatch`, `Bulk`, `StartWorkflow`, `StartWorkflowOnce`), `tenancy.Job`, fixture job and queued listener, background-work test per C-10, unreachable-database job behaviour. (AC-1.6 dispatch variant, 6.1–6.4, 6.7, 23.6)
 - [ ] **T-19 (S)**: Fixture workflow with a wait, started through `tenancy.StartWorkflow`; step pattern; tenant-prefixed `StartOnce` keys. (AC-6.5)
 - [ ] **T-20 (M)**: `tenancy.Each`, `IncludeSuspended`, fixture command `fixture:probes-touch`, schedule fan-out test. (AC-7.1–7.6)
 - [ ] **T-21 (L)**: `tenancytest.AssertIsolated` (`Resource`, `Between`, database-only form, both directions, `current_database()` check, messages naming the action and the tenants) plus `TestTenantUsersAreIsolated`. (AC-19.1–19.4, 23.2)

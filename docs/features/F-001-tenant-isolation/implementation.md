@@ -1,7 +1,7 @@
 ---
 feature: F-001-tenant-isolation
 stage: implementation
-status: in-progress      # in-progress | done
+status: done             # in-progress | done
 owner: developer
 architecture: ./architecture.md
 updated: 2026-12-03
@@ -43,7 +43,7 @@ updated: 2026-12-03
 | T-29 | done | `jobs/platform.go` (`PlatformJobs`, empty), `tests/architecture/jobs_test.go`, `tests/architecture/dispatch_test.go`, fixture trees `tests/architecture/testdata/{jobs,dispatch}/` | AC-6.6 `TestEveryJobTypeIsTenantScopedOrAllowListed` (every `Handle(context.Context) error` type in `jobs/`, `listeners/`, `modules/*/internal/{jobs,listeners}` and the test fixture has `TenantID tenancy.ID`, `Tenant()`, `tenancy.Job` **first** in `Middleware` and no `queue:"model"` field, or a reasoned `PlatformJobs` entry; `jobs.All` checked by type at run time) with `TestTheJobGuardNamesEveryUnscopedJob`; mutation-checked (removing `tenancy.Job` from `fixture.TouchProbes` fails it). AC-6.2 / D-17 `TestTenantWorkIsDispatchedOnlyThroughTheCoreDispatcher` (no `queue.Dispatch`/`Bulk`/`OnQueue`/`Chain`/`Batch`, `queue.From(...).Dispatch`/`Bulk`/`Chain`/`Batch`, `workflow.Start`/`StartOnce`/`OnQueue`/`Attribute` outside the `tenancy` package and `_test.go` files; empty reasoned allow-list; every workflow type is tenant-scoped) with `TestTheDispatchGuardNamesDirectDispatchEvenThroughAnAlias` (aliased `q`/`wf` imports named with file and line; the fixture's own `tenancy/dispatch.go` is not reported). Deviation DV-24. |
 | T-30 | done | `tests/architecture/coverage_test.go`, fixture tree `tests/architecture/testdata/coverage/` | AC-20.1 and AC-20.2 `TestEveryTenantTableIsCoveredByAnIsolationTest` (every table of a tenant test database, except the reasoned `coverageExempt` entries `migrations` and `fixture.Table`, is named as `Table` or in `Also` of a `tenancytest.Resource` literal in a `_test.go` file that calls `AssertIsolated`; tenant `users` is covered by `TestTenantUsersAreIsolated`) with `TestTheCoverageGateNamesAnUncoveredTableAndANonLiteralName` (an aliased import, a child table in `Also`, a `Resource` held in a variable, a non-literal `Table` reported with file and line, and a `Resource` in a file that never calls `AssertIsolated` covering nothing). Deviation DV-25. |
 | T-31 | done | `tests/roles/roles_test.go` (build tag `roles`), `scripts/ci/roles.sql`, `scripts/ci/roles.sh`, `scripts/verify.sh`, `.github/workflows/ci.yml`, `tests/architecture/gate_test.go` (+ fixture `testdata/gate/`), `tests/tests.go` (`Environment`); spike `b7_provisioning_test.go` and the rest of `tests/spikes/` deleted (D-14) | Roles suite, all through tenants created by the **non-superuser** `tenant_provisioner` with `tenancy.CreateDatabase` and migrated by `tenants:migrate` as `tenant_migrator`, the app running as `app_central`: AC-4.4 `TestTenantRoleWorksOnItsOwnDatabase` (the unit runs as `t_<id>_app`, reads its rows, DDL refused) and `TestTenantRoleCannotUseAnotherTenantsDatabase` (connect-time permission denial classified `ConnectionFailure`; B unchanged); AC-4.8 / AC-23.8 roles `TestTenantRoleCannotConnectToCentral`; AC-4.6 roles `TestTheSelfCheckProvesRoleRefusal` (passes on correct tenants; after granting A's role `CONNECT` on B's database it reports one problem naming both); AC-4.1–4.3, 23.1 `TestIsolationHoldsWithRealRoles` (real `Registry`, `derived:v1`: model, builder and raw reads in B see none of A's rows; raw insert, update and delete by A's ID in B leave A's snapshot unchanged; `current_database()` is B's registry database). AC-20.3 `TestTheQualityGateRunsTheIsolationChecks` with `TestTheGateGuardNamesEveryMissingStep`. `verify.sh` now runs `isolation guards` (before the full suite), `go test ./...`, then `isolation roles` (`scripts/ci/roles.sh`) by default; `--skip-roles` skips it with a loud warning (OQ-5 is still open with the tech lead). CI: `verify` raises `max_connections` to 300 and runs the full `verify.sh`; new job `isolation-roles` runs `scripts/ci/roles.sh`. **Operations:** make `verify` and `isolation-roles` required status checks on `main` (branch protection is not in the repository). Deviation DV-26. |
-| T-32 | not started | | Wave 3 |
+| T-32 | done | `tenancy/pools/pools_bench_test.go`, `tests/feature/tenancytest_bench_test.go`, `tenancy/pools/pools_test.go` (helpers take `testing.TB`) | `BenchmarkRunWarm`, `BenchmarkRunCold`, `BenchmarkNewTenant`, `BenchmarkRolloutSmoke`. Results against §7 in "Non-functional results" below. Each feature benchmark op runs in its own cleanup scope (a `testing.TB` wrapper), so its client, tenant transactions and scratch databases are released before the next op; the setup is not timed. |
 
 ## Spike results (architecture.md §11)
 
@@ -276,7 +276,7 @@ Historical. All spikes were deleted in wave 3 (see "D-14 cleanup" above).
   - In transaction mode each unit entered from outside a tenant is its own `db.Concurrent` branch. A `Scope` request transaction is a savepoint on the tenant test transaction, so concurrent requests take turns (DV-2, DV-6).
   - `models.Users.FindForLogin` looks up by email only. Centrally, an operator and a staff identity may share an email (per-kind uniqueness), so the login flows (ADM-01, COR-03) must pass the expected kind, as ADR-0007 C5 already plans.
   - `go test ./...` now builds four tenant test databases per test binary that uses `tenancytest` (`<central test database>_t1` … `_t4`), about 0.5 s on the first run, then reused. A warm `NewTenant` takes about 10 ms.
-- **For T-24 to T-32 (wave 3).**
+- **For T-24 to T-32 (wave 3).** All applied in wave 3; kept for the record.
   - Ready from wave 2: `tenancy.Scope`, `ResolveHost` (+ `ErrNotTenantHost`), `Realm`, `MarkRealm`, `CurrentMembership`, `Scoped`, `Job`, `Dispatch`, `Bulk`, `StartWorkflow`, `StartWorkflowOnce`, `KeyPrefix`, `ID.String`, `Each`, `IncludeSuspended`; `tenancytest.Staff`, `ActingAsStaff`, `EndUser`, `AssertIsolated`, `Resource`, `Between`; `fixture.Option` (routes, host lookup, `TouchProbes`, `AuditProbe` listener, `ProbeFlow`, `fixture:probes-touch`, `Schedule`, `Observations`), `fixture.CreateProbe`.
   - T-27/T-30 (schema and coverage guards): the fixture table is `fixture.Table`; `AssertIsolated` calls write `Table`/`Also` as literals, including `Table: "users"` in `TestTenantUsersAreIsolated` (`tests/feature/tenancy_identity_test.go`) and `TestAssertIsolatedDatabaseOnlyForm`. `probeResource()` in `tenancytest_test.go` builds a `Resource` with the literal `"isolation_probes"` inside a helper, not in the call itself; the coverage gate excludes the fixture table anyway (§9).
   - T-29 (dispatch guard): the only direct `queue.Dispatch`/`queue.Bulk`/`workflow.Attribute(...).Start*` calls outside `_test.go` are in `tenancy/dispatch.go`. The fixture package (`tenancy/tenancytest/fixture`) dispatches only through `tenancy.Dispatch`. The job registry guard must count `fixture.TouchProbes` and `fixture.AuditProbe` as tenant jobs (both have `TenantID tenancy.ID`, `Tenant()` and `tenancy.Job` first in `Middleware`) or exclude the test-only fixture package.
@@ -286,23 +286,52 @@ Historical. All spikes were deleted in wave 3 (see "D-14 cleanup" above).
   - D-14 cleanup still pending: `b11_background_test.go`, `b9_test_databases_test.go`, `b2_central_handle_test.go`, `b3_opened_pool_test.go`, `b4_b22_queue_payload_test.go`, `b6_request_transaction_test.go` and `b10_stores_test.go` are now covered by feature tests (T-16 to T-22) and can be deleted before review; `b5` waits for T-24 and `b7` for T-31.
 - **Time.** The ten spikes took about 1.5 hours of agent time, against the plan's estimate of about 5.5 developer-days.
 
+## Non-functional results (requirements §7, architecture §8)
+Measured on 2026-12-03 in the development container (4 vCPU Intel Xeon, PostgreSQL 16 on the same host, no network hop), `go test -bench`. Not gate failures (CI timing is noisy); the real measurement is the ADR-0006 load test before the first paying tenant.
+
+| Target | Benchmark | Method | Result | Verdict |
+|---|---|---|---|---|
+| Warm `Run` ≤ 2 ms p95 | `BenchmarkRunWarm` | `tenancy.Run` on the real `Registry` with an open pool, unit runs `select 1` (41,113 ops, `-benchtime=2s`) | **p95 0.088 ms** (mean 0.057 ms), including the query's round trip | Met |
+| First open ≤ 100 ms p95 | `BenchmarkRunCold` | a fresh `Registry` per op: registry read, `db.Open`, ping, `select 1` (462 ops) | **p95 5.9 ms** (mean 4.9 ms) | Met; a remote cluster adds TLS and network round trips (about 3 to 4 RTTs), still well inside 100 ms at intra-region latency |
+| Test tenant ≤ 1 s p95 | `BenchmarkNewTenant` | `tenancytest.NewTenant` on a fresh client (registry rows, slot transaction, self-check), 266 ops | **p95 7.3 ms** (mean 5.5 ms) | Met. The one-off build of the four tenant test databases per binary is about 0.5 s and is not per tenant |
+| Rollout of 200 tenants ≤ 10 min | `BenchmarkRolloutSmoke` | `tenants:migrate` over **20 scratch databases at concurrency 8**, each migrated from empty through the production set plus **20 synthetic migrations** (a table with a unique index each, 21 migrations per tenant), 3 ops; scaled linearly ×10 | **0.43 s per 20 tenants → about 4.3 s for 200** | Met by two orders of magnitude for this set. Real releases add one or a few migrations per deploy, so a deploy's rollout is smaller still; the risk is a long-running data migration, which the per-tenant `schema_status` and reruns contain |
+
+## AC coverage check (F-001a, architecture §8)
+- Every non-withdrawn F-001a AC (91: US-1 to US-7, US-14 to US-21, US-23, US-24, excluding withdrawn AC-1.2, 1.3, 4.5, 5.4, 18.2, 18.3, 18.4, 23.4) is mapped in §8, and **all 101 test and benchmark functions named in §8 exist** (checked by script against the tree) and pass in the run below (the roles tests in the `isolation roles` step).
+- **Gaps:** none against §8. Two notes for the reviewer: (1) AC-4.6's roles variant is in `tests/roles`, not in `tenancytest.SelfCheck` (DV-26); (2) B10's session, cache and lock store behaviour under a tenant binding is no longer exercised by a test since the spike was deleted (D-14 cleanup note).
+
 ## Verification
-Summary of the last `scripts/verify.sh` run (after T-23):
+Summary of the last `scripts/verify.sh` run (after T-32):
 ```
-scripts/verify.sh (full: Go and frontend), 2026-12-03, exit 0, 12 s
-==> gofmt / go vet / go build        ok
+scripts/verify.sh (full: Go, isolation roles, frontend), 2026-12-03, exit 0, about 30 s
+==> gofmt / go vet (+ -tags roles) / go build   ok
+==> isolation guards
+ok   app/tests/architecture   0.239s
 ==> go test
-ok   app/tenancy          0.344s
-ok   app/tenancy/pools    0.407s
-ok   app/tests/feature    3.543s
-ok   app/tests/spikes     5.369s
+ok   app/tenancy              0.317s
+ok   app/tenancy/pools        0.423s
+ok   app/tests/architecture   0.448s
+ok   app/tests/feature        7.324s
+==> isolation roles
+ok   app/tests/roles          2.424s
 ==> frontend types / lint/format / build   ok
 All checks passed.
 
-Also run: go test -count=1 -race ./tenancy/... ./tests/feature ./tests/spikes   ok
-          go vet -tags roles ./tests/spikes/                                    ok
+Also run: scripts/verify.sh --go --skip-roles                              ok (prints the SKIPPED warning)
+          go test -count=1 -race ./tenancy/... ./tests/feature ./tests/architecture   ok
+          go test -run '^$' -bench . ./tenancy/pools ./tests/feature          ok (results above)
 ```
 
 ## Handoff to QA
-- How to run it / sample data: not yet. The spikes (T-1 to T-10), wave 1 (T-11 to T-15: registry, tenant set, `tenancy` core, pool registry, `tenancytest`) and wave 2 (T-16 to T-23: `Scope`, identity, dispatcher and `Job`, workflow, `Each`, `AssertIsolated`, concurrency, status) are done; `go test -race ./tenancy/... ./tests/feature` covers them. `go test -race ./tests/spikes/` and `go test -tags roles ./tests/spikes/ -run B7` (the latter needs a superuser `DATABASE_URL`).
-- Risky areas QA should focus on: not yet applicable.
+- **How to run it.**
+  - `scripts/setup.sh` (or, on an existing setup, `go run . migrate --force && go run . tenants:demo`) creates the `demo` and `house` tenants with real databases `<central>_tenant_<id>`; `go run . tenants:migrate-status` lists them as current.
+  - `scripts/verify.sh` runs everything: the isolation guards, `go test ./...`, the roles suite (`scripts/ci/roles.sh`, needs a superuser `DATABASE_URL` or `ROLES_ADMIN_URL`; `--skip-roles` skips it with a warning) and the frontend. `go test -race ./tenancy/... ./tests/feature` for the race detector.
+  - Rollout: `go run . tenants:migrate [--tenant=<id>] [--cohort=canary|rest|all] [--concurrency=N] [--dry-run] [--force]`, then `tenants:migrate-status` (exit 3 when any tenant is behind or failed).
+  - There are no production routes (F-001a is middleware and tooling); the HTTP behaviour is exercised through the test-only fixture routes (`tenancytest/fixture`).
+- **Risky areas QA should focus on.**
+  - The request transaction and the neutral 503 (`tenancy.Scope`, `ResolveHost`, DV-10): AC-3.7, AC-23.3, AC-23.5, AC-24.5.
+  - The realm check for end users across tenant hosts (AC-17.4, AC-17.9) and staff memberships (AC-17.5 to 17.7).
+  - Rollout failure isolation and reruns (AC-24.2, AC-24.4), including a migration that fails half way, and `--cohort=canary` before `rest`.
+  - `tenancy.CreateDatabase` as a real non-superuser (roles suite) and its rerun behaviour (DV-20).
+  - The guards' false-negative risk: each has a fixture case, but a new dispatch or database-opening idiom (a function value, reflection) is not caught (§14).
+- **Operations.** Make the CI checks `verify` and `isolation-roles` required on `main` (branch protection). OQ-5 (`--skip-roles` and `CREATEROLE` for local `verify.sh`) is still open with the tech lead; `--skip-roles` is available.

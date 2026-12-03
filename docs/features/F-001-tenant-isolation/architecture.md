@@ -748,8 +748,8 @@ Every task is test-first. Each one ends with `scripts/verify.sh` green and is on
 - [x] **T-23 (S)**: Status-independence and house-tenant tests. (AC-15.1–15.4, 16.1, 16.2)
 
 **Phase 3: rollout and tooling**
-- [ ] **T-24 (L)**: `tenants:migrate`: targets, worker pool, coordinator bookkeeping, `Starting` capture, report, exit status, cohorts, skip-current rule. (AC-24.1, 24.2, 24.4)
-- [ ] **T-25 (S)**: `tenants:migrate-status` with exit 3 when behind or failed. (AC-24.3)
+- [x] **T-24 (L)**: `tenants:migrate`: targets, worker pool, coordinator bookkeeping, `Starting` capture, report, exit status, cohorts, skip-current rule. (AC-24.1, 24.2, 24.4)
+- [x] **T-25 (S)**: `tenants:migrate-status` with exit 3 when behind or failed. (AC-24.3)
 - [ ] **T-26 (M)**: `tenancy.CreateDatabase`, `EnsureNotProduction`, `tenants:demo`, `scripts/setup.sh` changes, `.env.example`. (AC-21.4, 21.8)
 
 **Phase 4: guards and gate**

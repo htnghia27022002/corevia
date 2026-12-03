@@ -139,7 +139,7 @@ scripts/ci/roles.sql  role and database setup for the roles suite
 ```go
 type ID int64                                // the tenant's registry id
 const None ID = 0                            // "no tenant"; never a real tenant (AC-1.5, AC-21.5)
-func (id ID) MarshalJSON() ([]byte, error)   // refuses None: a tenant job cannot be queued without a tenant (AC-6.2, B12)
+func (id ID) MarshalJSON() ([]byte, error)   // refuses None: a tenant job cannot be queued without a tenant (AC-6.2, B22)
 
 func FromContext(ctx context.Context) (ID, bool)                   // AC-1.4, AC-1.5
 func Run(ctx context.Context, id ID, fn func(ctx context.Context) error) error
@@ -299,7 +299,7 @@ ResolveHost (global, prepended): id, err := Lookup(r, r.Host)
 
 ### 4.4 Jobs and queued listeners
 
-- **Dispatch.** A tenant job is a struct with `TenantID tenancy.ID` and plain IDs. `queue:"model"` fields are banned on tenant jobs until B4 is verified (C-5). Dispatching with `TenantID == None` fails, because `ID.MarshalJSON` refuses the encoding, so nothing is queued (AC-6.2, B12).
+- **Dispatch.** A tenant job is a struct with `TenantID tenancy.ID` and plain IDs. `queue:"model"` fields are banned on tenant jobs until B4 is verified (C-5). Dispatching with `TenantID == None` fails, because `ID.MarshalJSON` refuses the encoding, so nothing is queued (AC-6.2, B22).
 - **Worker.** `Middleware()` returns `[]queue.Middleware{tenancy.Job(j.TenantID)}` first (`queues.md#assigning-middleware-to-jobs`). `tenancy.Job(id)`:
   - `id == None` → `queue.Fail(ErrNoTenant)`: the job fails permanently with a reason that names the missing tenant, and `Handle` never runs (AC-6.3, `queues.md#releasing-deleting-and-failing`);
   - otherwise `tenancy.Run(ctx, id, next)`. A connection-class failure inside is wrapped as `ErrUnavailable`, so the job retries per its `JobOptions` or fails with "tenant database unavailable" (AC-23.6). Jobs for other tenants are unaffected.
@@ -405,7 +405,7 @@ Spike B11 records whether the framework carries the binding into `r.Background`.
 | D-7 | Request transaction in `Scope` / `ResolveHost` (roll back when `res.Status >= 500`) | Per-action transactions | ADR-0008 §2.3 and AC-3.7. If B6 fails, the fallback is per-action transactions (C-3). |
 | D-8 | Session realm marker `realm` (`central` / `tenant:<id>`), written by `MarkRealm` and checked by `Realm` after `auth.Session`. **A missing marker counts as `central`.** | A missing marker counts as a mismatch | Fail closed for end users: an end-user login that forgets `MarkRealm` is logged out on storefronts, which is loud and safe. It also keeps `client.ActingAs` usable for staff tests, because `ActingAs` bypasses the session (`authentication.md#testing`). |
 | D-9 | Lazy pool eviction on acquire. No sweeper goroutine. | A 30 s background sweep (ADR-0008 §2.2) | `IdleTimeout` already releases idle server connections. An idle process holding closed-connection pools costs memory only. Avoids goroutine lifecycle in every command, since `services.New` runs for every command. |
-| D-10 | `tenancy.ID.MarshalJSON` refuses `None`, so a tenant job without a tenant cannot be queued (AC-6.2) | A `tenancy.Dispatch` wrapper plus a ban on `queue.Dispatch` | The framework has no dispatch hook. The type makes the guarantee hold for every dispatch path (`queue.Dispatch`, `Bulk`, chains, queued listeners). Needs B12. The fallback is the wrapper plus an AST guard. |
+| D-10 | `tenancy.ID.MarshalJSON` refuses `None`, so a tenant job without a tenant cannot be queued (AC-6.2) | A `tenancy.Dispatch` wrapper plus a ban on `queue.Dispatch` | The framework has no dispatch hook. The type makes the guarantee hold for every dispatch path (`queue.Dispatch`, `Bulk`, chains, queued listeners). Needs B22. The fallback is the wrapper plus an AST guard. |
 | D-11 | `tenancytest` keeps **four pre-built tenant test databases per test package**: `<central test db>_t1 … _t4` (for example `ecom_test_1_t1`). Each test tenant gets one of them and a transaction on it. At most 4 tenants per test. | `CREATE DATABASE` per test tenant | Meets "test tenant ≤ 1 s p95" (Q-12). Like `RefreshDatabase`, databases persist between runs and are rebuilt when the tenant set changes (`Migrator.Status` shows an applied migration that is no longer registered). |
 | D-12 | `tenancytest` **committed mode** (`tenancytest.Committed(client)`): the real `Registry` on the same test databases with `secret_ref = local`, and a `TRUNCATE` of the tenant tables at cleanup. Used only where real connections or real commits matter (AC-3.7, AC-5.3, AC-14.x, AC-23.5). | Every test committed | Real pools and concurrency where an AC needs them, and fast rollback everywhere else |
 | D-13 | Tenant test pools are opened with `db.Config{StatementSavepoints: true}` (go doc `db.Config`) | — | A failing statement (a unique violation in AC-5.2) must not abort the test's tenant transaction, as `RefreshDatabase` does for the central one (go doc `RefreshDatabase`) |
@@ -432,7 +432,7 @@ Items marked **⚑** change or narrow an AC's meaning and are flagged in the G2 
 | C-9 ⚑ | AC-2.1, AC-4.7, AC-16.2, BR-3, for the table `users` only | `users` exists in the central database too (D-6). A no-tenant read of `users` returns central staff/operator rows, which are central data, and never end users. All other tenant tables fail as in C-8. The guarantee "no tenant context, no tenant data" holds. The literal "fails" does not hold for this one name. |
 | C-10 ⚑ | AC-6.7 | Under ADR-0008 the binding is a context value. `db.Outside` on a tenant-bound context keeps the tenant pool. `r.Background` may keep it too (B11). The guaranteed outcome: work started outside the unit without re-entering `tenancy.Run` either runs against tenant A's own database or is refused. It never reaches another tenant's database or central tenant data. A goroutine started with the request context fails after the response, and work started from a context without the binding is refused. The AC-6.7 test asserts exactly this. |
 | C-11 ⚑ | AC-17.4 | The foreign session is dropped, so the request becomes a guest request and no tenant B data is read. On the fixture's account route, a guest gets `404`. Real storefront routes (CUS-01) choose between a login redirect and `404`. |
-| C-12 | AC-6.2 | Enforced by the JSON encoding of `tenancy.ID` (D-10, B12) |
+| C-12 | AC-6.2 | Enforced by the JSON encoding of `tenancy.ID` (D-10, B22) |
 | C-13 | AC-2.4, AC-15.3, AC-23.3 | Unknown, pending, provisioning or purged tenant → `404` (`state-machines.md` §1.1). Known tenant whose database row is missing, not `ready`, unreachable or behind → neutral `503`. `Run` returns `ErrUnknownTenant` or `ErrNoTenantDatabase` respectively. |
 | C-14 | AC-3.6 | The `422` message is the framework's `model.Exists` message ("The selected parent id is invalid."). It is identical for another tenant's ID and an ID that exists nowhere. |
 | C-15 ⚑ | §7 budget ("one extra database round trip per unit of work") | Establishing the context costs at most one central round trip: tenant + membership in one query, zero when cached. The request transaction's `BEGIN`/`COMMIT` on the tenant pool is the cost of AC-3.7. It is counted separately and measured by the ADR-0006 load test. Tech lead to confirm. |
@@ -678,7 +678,7 @@ Each spike is a small test in `tests/spikes/` (D-14), written first, and has one
 | T-6 | B3 | Do `db.Open` pools need `WithEncrypter(crypt.From(ctx))` for a `crypt.Encrypted` field to round-trip? Is `crypt.From` usable at `Acquire` time? How do we obtain the application's query `Listener` and `Logger` for opened pools? | Wrap at `Acquire` | Always wrap. If the logger is not obtainable, opened pools log no queries, which is noted as a known gap for F-001b. |
 | T-7 | B10 | With a tenant-bound request or job, do the `database` session, cache, lock, queue and failed-job stores still write to their own (central) tables? `go doc DB.Within` suggests stores hold their own `*db.DB`. | Nothing to configure | Point each at the central database explicitly (`SESSION_CONNECTION`, `DB_CACHE_CONNECTION`, `DB_QUEUE_CONNECTION`, `DB_QUEUE_FAILED_CONNECTION`) in production, where Redis and Cloud queues are the plan anyway (ADR-0006 §3) |
 | T-8 | B11 | Does `r.Background` / `laravel.Background` / `db.Outside` carry the tenant binding? | Either answer is acceptable: it fixes the AC-6.7 test expectation (C-10) | — |
-| T-9 | B4 + B12 | B4: when are `queue:"model"` fields reloaded relative to job middleware? B12: does a zero `tenancy.ID` with a failing `MarshalJSON` make `queue.Dispatch` fail with nothing queued, on the queue fake and on the `database` connection? | B4: the ban could be lifted later (not in F-001a). B12: D-10. | B12: `tenancy.Dispatch(ctx, job)`, plus an AST guard that bans `queue.Dispatch`/`Bulk` with tenant job types |
+| T-9 | B4 + B22 | B4: when are `queue:"model"` fields reloaded relative to job middleware? B22: does a zero `tenancy.ID` with a failing `MarshalJSON` make `queue.Dispatch` fail with nothing queued, on the queue fake and on the `database` connection? | B4: the ban could be lifted later (not in F-001a). B22: D-10. | B22: `tenancy.Dispatch(ctx, job)`, plus an AST guard that bans `queue.Dispatch`/`Bulk` with tenant job types |
 | T-10 | B7 (partial) | Can a non-superuser `CREATEDB CREATEROLE` role create the tenant role and database, `REVOKE`/`GRANT CONNECT`, set default privileges for `tenant_migrator`'s objects, and `DROP DATABASE … WITH (FORCE)`? How does `db.FailureOf` classify "permission denied for database" at connect time? | Roles suite as designed | The roles suite's setup SQL runs as superuser in CI. COR-05 decides production provisioning (template copies stay COR-05's B7). |
 
 ## 12. Authorization and security
@@ -706,7 +706,7 @@ Every task is test-first. Each one ends with `scripts/verify.sh` green and is on
 - [ ] **T-6 (S)**: Spike B3: encrypter, listener and logger on opened pools.
 - [ ] **T-7 (S)**: Spike B10: database session, cache, queue and failed-job stores under a tenant-bound context.
 - [ ] **T-8 (S)**: Spike B11: binding in `r.Background`, `laravel.Background`, `db.Outside`. (fixes the AC-6.7 expectation)
-- [ ] **T-9 (S)**: Spike B4 and B12: `queue:"model"` reload timing; zero-ID `MarshalJSON` refuses dispatch. (AC-6.2 basis)
+- [ ] **T-9 (S)**: Spike B4 and B22: `queue:"model"` reload timing; zero-ID `MarshalJSON` refuses dispatch. (AC-6.2 basis)
 - [ ] **T-10 (S)**: Spike B7 (partial): non-superuser provisioning SQL and connect-refusal classification. (AC-4.4, AC-4.8 basis)
 
 **Phase 1: data and core**

@@ -42,3 +42,17 @@ func ActingAsStaff(t testing.TB, client *laraveltest.Client, tenants ...models.T
 
 	return client.ActingAs(&user)
 }
+
+// EndUser creates an end-user account in tenant's own users table. Its password is "password".
+func EndUser(t testing.TB, client *laraveltest.Client, tenant models.Tenant, edits ...func(*models.User)) models.User {
+	t.Helper()
+
+	user, err := factories.User.Create(Context(t, client, tenant), append([]func(*models.User){func(user *models.User) {
+		user.Kind = models.EndUser
+	}}, edits...)...)
+	if err != nil {
+		t.Fatalf("tenancytest: creating an end user in tenant %q: %v", tenant.Slug, err)
+	}
+
+	return user
+}

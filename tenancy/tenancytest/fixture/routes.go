@@ -1,21 +1,34 @@
 package fixture
 
 import (
+	"context"
+	"net"
+	"strings"
 	"testing"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
+	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
 	"go.laravel.com/routing"
 
+	"app/models"
 	"app/tenancy"
 )
 
-// Option installs the fixture's test-only routes on a test application. They are never part of
-// bootstrap.Options().
+// TenantHostSuffix makes <slug>.tenant.test a tenant host in fixture applications.
+const TenantHostSuffix = ".tenant.test"
+
+// Option installs the fixture's test-only routes on a test application, and tenancy.ResolveHost
+// with a lookup for <slug>.tenant.test hosts. None of it is part of bootstrap.Options().
 var Option laraveltest.Option = laraveltest.OptionFunc(func(t testing.TB, options *laravel.Options) {
-	routes := options.Routes.Web
+	middleware, routes := options.Middleware, options.Routes.Web
+	options.Middleware = func(m *laravel.Middleware, cfg *config.Config) {
+		middleware(m, cfg)
+		m.Global.Prepend(tenancy.ResolveHost{Lookup: lookupTenantHost})
+	}
 	options.Routes.Web = func(route *routing.Router, cfg *config.Config) {
 		scoped := route.Prefix("/_fixture/t/{tenant}").Middleware(auth.Authenticate{}, tenancy.Scope{})
 		scoped.Get("/probes", indexProbes)
@@ -26,6 +39,29 @@ var Option laraveltest.Option = laraveltest.OptionFunc(func(t testing.TB, option
 		scoped.Post("/failing-probes", storeFailingProbe)
 		scoped.Get("/leaky-probes/{probe}", showLeakyProbe)
 
+		route.Post("/_fixture/login", storeSession)
+		route.Get("/_fixture/me", showCurrentUser)
+
 		routes(route, cfg)
 	}
 })
+
+func lookupTenantHost(ctx context.Context, host string) (tenancy.ID, error) {
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
+	}
+	slug, ok := strings.CutSuffix(host, TenantHostSuffix)
+	if !ok {
+		return tenancy.None, tenancy.ErrNotTenantHost
+	}
+
+	tenant, err := model.Query[models.Tenant]().WhereEq("slug", slug).First(ctx)
+	if db.IsNotFound(err) {
+		return tenancy.None, tenancy.ErrUnknownTenant
+	}
+	if err != nil {
+		return tenancy.None, err
+	}
+
+	return tenancy.ID(tenant.ID), nil
+}

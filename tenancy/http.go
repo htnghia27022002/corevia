@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/web"
 
@@ -72,6 +74,82 @@ type membershipRow struct {
 	ID           *int64
 	Role         *models.MembershipRole
 	Status       *models.MembershipStatus
+}
+
+// ErrNotTenantHost is what a ResolveHost lookup returns for a platform host.
+var ErrNotTenantHost = errors.New("tenancy: not a tenant host")
+
+// ResolveHost is the global middleware of tenant hosts (storefronts). It enters the tenant that
+// Lookup finds for the request's host before the session starts, so end users load from the
+// tenant's own users table (B1). COR-02 installs it with its domain lookup.
+type ResolveHost struct {
+	Lookup func(ctx context.Context, host string) (ID, error)
+}
+
+func (m ResolveHost) Handle(r *web.Request, next web.Next) *web.Response {
+	id, err := m.Lookup(r, r.Host)
+	switch {
+	case errors.Is(err, ErrNotTenantHost):
+		return next(r)
+	case errors.Is(err, ErrUnknownTenant):
+		return web.Abort(http.StatusNotFound)
+	case err != nil:
+		return web.Fail(err)
+	}
+
+	return serve(r, id, next, func(ctx context.Context) context.Context { return ctx })
+}
+
+const realmKey = "realm"
+
+// Realm drops a signed-in user whose session was marked in another realm than the request's,
+// so an end user of one tenant is never accepted in another tenant, and staff and end users are
+// never interchangeable (AC-17.4, AC-17.9). A missing marker counts as central (D-8). It runs in
+// the web group right after auth.Session.
+type Realm struct{}
+
+func (Realm) Handle(r *web.Request, next web.Next) *web.Response {
+	if models.CurrentUser(r) == nil || sessionRealm(r) == realmOf(r) {
+		return next(r)
+	}
+
+	if err := auth.Logout(r); err != nil {
+		return web.Fail(err)
+	}
+
+	return next(r.WithContext(auth.WithUser[models.User](r, nil)))
+}
+
+// MarkRealm records the request's realm in the session. Every login flow calls it right after
+// auth.Login.
+func MarkRealm(r *web.Request) error {
+	if !r.HasSession() {
+		return errors.New("tenancy: marking the realm needs a session")
+	}
+	r.Session().Put(realmKey, realmOf(r))
+
+	return nil
+}
+
+func sessionRealm(r *web.Request) string {
+	if !r.HasSession() {
+		return central
+	}
+	if marked, ok := r.Session().Get(realmKey).(string); ok && marked != "" {
+		return marked
+	}
+
+	return central
+}
+
+const central = "central"
+
+func realmOf(ctx context.Context) string {
+	if id, ok := FromContext(ctx); ok {
+		return "tenant:" + strconv.FormatInt(int64(id), 10)
+	}
+
+	return central
 }
 
 var errRollback = errors.New("tenancy: the response is a server error")

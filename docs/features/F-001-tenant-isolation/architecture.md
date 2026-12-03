@@ -743,7 +743,7 @@ Every task is test-first. Each one ends with `scripts/verify.sh` green and is on
 - [x] **T-18 (L)**: Core dispatcher (`Scoped`, `Dispatch`, `Bulk`, `StartWorkflow`, `StartWorkflowOnce`), `tenancy.Job`, fixture job and queued listener, background-work test per C-10, unreachable-database job behaviour. (AC-1.6 dispatch variant, 6.1–6.4, 6.7, 23.6)
 - [x] **T-19 (S)**: Fixture workflow with a wait, started through `tenancy.StartWorkflow`; step pattern; tenant-prefixed `StartOnce` keys. (AC-6.5)
 - [x] **T-20 (M)**: `tenancy.Each`, `IncludeSuspended`, fixture command `fixture:probes-touch`, schedule fan-out test. (AC-7.1–7.6)
-- [ ] **T-21 (L)**: `tenancytest.AssertIsolated` (`Resource`, `Between`, database-only form, both directions, `current_database()` check, messages naming the action and the tenants) plus `TestTenantUsersAreIsolated`. (AC-19.1–19.4, 23.2)
+- [x] **T-21 (L)**: `tenancytest.AssertIsolated` (`Resource`, `Between`, database-only form, both directions, `current_database()` check, messages naming the action and the tenants) plus `TestTenantUsersAreIsolated`. (AC-19.1–19.4, 23.2)
 - [ ] **T-22 (M)**: Concurrency and pooling tests in committed mode with `TENANT_DB_MAX_CONNECTIONS=1`. (AC-5.3, 14.1–14.3)
 - [ ] **T-23 (S)**: Status-independence and house-tenant tests. (AC-15.1–15.4, 16.1, 16.2)
 

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"go.laravel.com/config"
@@ -434,5 +435,126 @@ func TestConcurrentUnitsShareATenantTestTransaction(t *testing.T) {
 	}
 	if n := probeCount(t, tenancytest.Context(t, client, a)); n != 20 {
 		t.Errorf("A has %d probes, want 20", n)
+	}
+}
+
+// probeResource is the fixture's probes with every HTTP check.
+func probeResource() tenancytest.Resource {
+	return tenancytest.Resource{
+		Table:      "isolation_probes",
+		Create:     fixture.CreateProbe,
+		Index:      "/_fixture/t/{tenant}/probes",
+		Show:       "/_fixture/t/{tenant}/probes/{id}",
+		Update:     "/_fixture/t/{tenant}/probes/{id}",
+		Destroy:    "/_fixture/t/{tenant}/probes/{id}",
+		UpdateBody: fixture.ProbeChanges{Name: "changed by the other tenant"},
+	}
+}
+
+// AC-19.1
+func TestAssertIsolatedPassesForAnIsolatedResource(t *testing.T) {
+	client := tests.New(t, fixture.Option)
+	a := tenancytest.NewTenant(t, client)
+	b := tenancytest.NewTenant(t, client)
+
+	failures := record(t, func(t testing.TB) {
+		tenancytest.AssertIsolated(t, client, probeResource(), tenancytest.Between(a, b))
+	})
+
+	if len(failures) > 0 {
+		t.Errorf("AssertIsolated failed for an isolated resource:\n%s", strings.Join(failures, "\n"))
+	}
+	for _, tenant := range []models.Tenant{a, b} {
+		if n := probeCount(t, tenancytest.Context(t, client, tenant)); n != 2 {
+			t.Errorf("tenant %q has %d probes, want 2 (its own record and the raw write)", tenant.Slug, n)
+		}
+	}
+}
+
+// AC-19.2
+func TestAssertIsolatedNamesTheLeakingAction(t *testing.T) {
+	client := tests.New(t, fixture.Option)
+	leaky := probeResource()
+	leaky.Show = "/_fixture/t/{tenant}/leaky-probes/{id}"
+
+	failures := record(t, func(t testing.TB) {
+		tenancytest.AssertIsolated(t, client, leaky)
+	})
+
+	if !containsAll(failures, "show of tenant") || len(failures) != 1 {
+		t.Errorf("failures = %q, want exactly one, naming the show action", failures)
+	}
+}
+
+// AC-19.3
+func TestAssertIsolatedNamesBothTenantsWhenTheyShareADatabase(t *testing.T) {
+	client := tests.New(t, fixture.Option)
+	a := tenancytest.NewTenant(t, client)
+	b := tenancytest.NewTenant(t, client)
+	ctx := client.Context()
+	honest := services.From(ctx).TenantPools
+	services.From(ctx).TenantPools = sharedSource{honest, a.ID}
+
+	failures := record(t, func(t testing.TB) {
+		tenancytest.AssertIsolated(t, client, probeResource(), tenancytest.Between(a, b))
+	})
+
+	if !containsAll(failures, "share the database", a.Slug, b.Slug) {
+		t.Errorf("failures = %q, want them to name A (%s) and B (%s) sharing a database", failures, a.Slug, b.Slug)
+	}
+}
+
+// AC-19.4
+func TestAssertIsolatedDatabaseOnlyForm(t *testing.T) {
+	client := tests.New(t)
+	a := tenancytest.NewTenant(t, client)
+	b := tenancytest.NewTenant(t, client)
+	users := tenancytest.Resource{Table: "users", Create: createEndUser}
+
+	if failures := record(t, func(t testing.TB) {
+		tenancytest.AssertIsolated(t, client, users, tenancytest.Between(a, b))
+	}); len(failures) > 0 {
+		t.Errorf("database-only form failed for users:\n%s", strings.Join(failures, "\n"))
+	}
+
+	// A write that lands in A whichever tenant it is called in...
+	inA := tenancytest.Context(t, client, a)
+	crossWriting := tenancytest.Resource{Table: "users", Create: func(context.Context) (int64, error) { return createEndUser(inA) }}
+	failures := record(t, func(t testing.TB) {
+		tenancytest.AssertIsolated(t, client, crossWriting, tenancytest.Between(a, b))
+	})
+	if !containsAll(failures, "raw write in tenant "+fmt.Sprintf("%q", b.Slug)) {
+		t.Errorf("failures = %q, want the injected cross-write named", failures)
+	}
+}
+
+var endUsers atomic.Int64
+
+func createEndUser(ctx context.Context) (int64, error) {
+	user := models.User{
+		Kind: models.EndUser, Name: "End user", Password: "not-a-real-hash",
+		Email: fmt.Sprintf("end-user-%d@example.com", endUsers.Add(1)),
+	}
+	err := model.Create(ctx, &user)
+
+	return user.ID, err
+}
+
+// AC-23.2
+func TestAssertIsolatedRunsBothDirections(t *testing.T) {
+	client := tests.New(t, fixture.Option)
+	a := tenancytest.NewTenant(t, client)
+	b := tenancytest.NewTenant(t, client)
+	leaky := probeResource()
+	leaky.Show = "/_fixture/t/{tenant}/leaky-probes/{id}"
+
+	// The leaky show reads the oldest tenant (A), so it leaks only when B is the other tenant:
+	// in the second direction when B is passed as the owner first...
+	failures := record(t, func(t testing.TB) {
+		tenancytest.AssertIsolated(t, client, leaky, tenancytest.Between(b, a))
+	})
+
+	if !containsAll(failures, fmt.Sprintf("owner %q, other %q", a.Slug, b.Slug), "show of tenant") {
+		t.Errorf("failures = %q, want the second direction (owner A, other B) to name the leak", failures)
 	}
 }

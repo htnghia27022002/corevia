@@ -5,9 +5,12 @@ package fixture
 
 import (
 	"context"
+	"fmt"
+	"sync/atomic"
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/model"
 	"go.laravel.com/schema"
 )
 
@@ -39,4 +42,15 @@ func createIsolationProbesTable(ctx context.Context) error {
 		table.ForeignID("parent_id").Nullable().References(Table).NullOnDelete()
 		table.Timestamps()
 	})
+}
+
+var probes atomic.Int64
+
+// CreateProbe stores a probe with a unique slug in ctx's tenant, for tenancytest.Resource.
+func CreateProbe(ctx context.Context) (int64, error) {
+	n := probes.Add(1)
+	probe := Probe{Slug: fmt.Sprintf("probe-%d", n), Name: fmt.Sprintf("probe %d", n)}
+	err := model.Create(ctx, &probe)
+
+	return probe.ID, err
 }

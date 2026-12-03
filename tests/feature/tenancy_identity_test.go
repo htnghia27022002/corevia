@@ -255,3 +255,10 @@ func currentDatabaseOf(t *testing.T, ctx context.Context) string {
 
 	return name
 }
+
+// AC-20.2: the tenant users table is covered by the database-only form.
+func TestTenantUsersAreIsolated(t *testing.T) {
+	client := tests.New(t)
+
+	tenancytest.AssertIsolated(t, client, tenancytest.Resource{Table: "users", Create: createEndUser})
+}

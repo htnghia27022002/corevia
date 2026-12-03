@@ -118,13 +118,17 @@ func showLeakyProbe(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	lease, err := services.From(r).TenantPools.Acquire(central, fixed.TenantID)
-	if err != nil {
-		return web.Fail(err)
+	ctx := context.Context(r)
+	if current, _ := tenancy.FromContext(r); int64(current) != fixed.TenantID {
+		lease, err := services.From(r).TenantPools.Acquire(central, fixed.TenantID)
+		if err != nil {
+			return web.Fail(err)
+		}
+		defer lease.Release()
+		ctx = lease.DB.Context(r)
 	}
-	defer lease.Release()
 
-	probe, err := model.Find[Probe](lease.DB.Context(r), id)
+	probe, err := model.Find[Probe](ctx, id)
 	if err != nil {
 		return web.Fail(err)
 	}

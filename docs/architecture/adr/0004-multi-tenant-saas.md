@@ -1,9 +1,26 @@
 # ADR-0004: Multi-tenant SaaS platform (pool by default, silo for enterprise)
 
-- Status: accepted
+- Status: accepted, data placement superseded by ADR-0008
 - Date: 2026-12-03
 - Deciders: product owner (decisions approved 2026-12-03), tech lead
-- Related: ADR-0005 (module boundaries), ADR-0006 (deployment). Supersedes the "single-tenant per client" recommendation in `docs/product/feature-catalog.md` (D9, Q2) and in the `vision.md` glossary entry "Client deployment".
+- Related: ADR-0005 (module boundaries), ADR-0006 (deployment), ADR-0008 (central database and one database per tenant). Supersedes the "single-tenant per client" recommendation in `docs/product/feature-catalog.md` (D9, Q2) and in the `vision.md` glossary entry "Client deployment".
+
+> **Superseded in part by [ADR-0008](0008-central-and-per-tenant-databases.md) (2026-12-03).** The product owner replaced the shared pool with one central database plus one database per tenant. The content below is kept as the record of the earlier decision. Read it with these rules:
+>
+> **Superseded (do not implement):**
+> - The title's "pool by default, silo for enterprise".
+> - §1 "Pool by default": the shared database, `tenant_id` on every tenant-owned table, indexes led by `tenant_id`, unique constraints that include `tenant_id`, `tenancy.Owned` and the `Creating` hook that sets `TenantID`. Isolation is now the tenant's own database (ADR-0008 §1, §3).
+> - §2 "Row-Level Security as defence in depth": the RLS policy, `tenancy.EnableRLS`, `set_config('app.tenant_id', ...)`, the transaction-based `tenancy.Run` sketch, and the `app_runtime` / `app_migrator` roles. Replaced by per-tenant pools and per-tenant database roles (ADR-0008 §2, §3.2). The "Where `tenancy.Run` is applied" table stays valid in substance; ADR-0008 §2.3 restates it.
+> - §4 "Enterprise silo": `core_tenants.isolation` and `connection`, `TENANT_SILO_CONNECTIONS`, and silos as the exception. Every tenant now has its own database; dedicated placement is a cluster choice (ADR-0008 §7.3).
+> - §5: the last bullet (moving a tenant from the pool to a silo) and the `app_runtime` role name. Per-tenant rate limits and timeouts stay.
+> - "Options considered" and "Trade-off analysis": the choice of Option D. ADR-0008 records the new options.
+> - "Testing isolation" items 1 (RLS schema guard) and 4 (RLS in tests), and the RLS parts of item 2. The cross-tenant helper and the job registry test stay (ADR-0008 §9).
+> - "Risks": the rows about GUC leaks, pool restore and purge by table walk, and silo migrations.
+> - "Developer checklist": replaced by ADR-0008 §11.
+> - Verification items V1 (now ADR-0008 B6) and V2 (no longer needed). V3 is replaced by per-cluster read hosts (ADR-0008 §7.3).
+> - Action items 2 (the RLS parts), 3 (now `domain-model.md` §3.2) and 4 (pool-to-silo runbook).
+>
+> **Still valid:** §3 tenant resolution (subdomain, custom domain, path, token; trusted hosts; host-only cookies; TLS), context propagation through explicit `TenantID` on jobs, listeners, workflows and broadcasts, per-tenant rate limits (§5), the 404-not-403 rule, §6 (single-tenant per client stays superseded), verification items V4, V5 and V6, and action item 1.
 
 ## Context
 

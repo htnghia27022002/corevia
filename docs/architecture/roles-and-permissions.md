@@ -2,7 +2,7 @@
 
 - Status: draft (living document). **This is the single roles and permissions document** for the platform. It covers both the mechanism and the matrices. The product docs point here instead of keeping their own copy.
 - Date: 2026-12-03
-- Based on: ADR-0004, ADR-0005, ADR-0007 (accepted), `domain-model.md` §3.2. Framework: `authorization.md`, `authentication.md`, `middleware.md`.
+- Based on: ADR-0004, ADR-0005, ADR-0007, ADR-0008 (accepted), `domain-model.md` §3.2. Framework: `authorization.md`, `authentication.md`, `middleware.md`.
 - Catalogue: COR-03, COR-12, COR-13, ADM-01, ADM-02, ADM-09, PLT-07, PLT-08, COR-21. Decisions: D7, D17 (Q33 open).
 
 ## 1. How a request is authorised (in order)
@@ -12,11 +12,11 @@ Each layer answers before the next one runs. A request that fails an earlier lay
 | # | Layer | Mechanism | Failure |
 |---|---|---|---|
 | 1 | **Surface** (host) | Domain route groups for `admin.`, `app.`, `api.` and `www.` (`routing.md#domain-routing`). The storefront host resolver runs for every other host (ADR-0004 §3). | Unknown host: `404` |
-| 2 | **Authentication and identity kind** | `auth.Session[models.User]` on web routes, `auth.Via(...)` request guard on API routes (`authentication.md`). A route middleware checks `users.kind` for the surface: `operator` on `admin.`, `staff` on `app.`, `end_user` of the resolved tenant on storefront hosts. | Guest: redirect to the surface's login. Wrong kind: `404` |
-| 3 | **Tenant and membership** | `tenancy.Scope` resolves the tenant (path `{tenant}` on `app.`, host on storefronts, credential on `api.`) and opens `tenancy.Run`. On `app.` it also loads the `active` membership into the context. The tenant status is checked too: suspended means read-only, and cancelled or purged means closed (`state-machines.md` §1). | No membership: `404` (it hides whether the tenant exists) |
+| 2 | **Authentication and identity kind** | `auth.Session[models.User]` on web routes, `auth.Via(...)` request guard on API routes (`authentication.md`). Operators and staff are loaded from the central database; on storefront hosts the tenant's database is bound first (`tenancy.ResolveHost`, ADR-0008 §2.3), so end users are loaded from that tenant's database. A route middleware checks `users.kind` and the session `realm` for the surface: `operator` on `admin.`, `staff` on `app.`, `end_user` of the resolved tenant on storefront hosts (ADR-0008 §3.3). | Guest: redirect to the surface's login. Wrong kind: `404` |
+| 3 | **Tenant and membership** | `tenancy.Scope` resolves the tenant (path `{tenant}` on `app.`, host on storefronts, credential on `api.`) and binds the tenant's database (`tenancy.Run`, ADR-0008 §2.3). On `app.` it first loads the `active` membership from the central database into the context. The tenant status is checked too: suspended means read-only, and cancelled or purged means closed (`state-machines.md` §1). | No membership: `404` (it hides whether the tenant exists) |
 | 4 | **Entitlement** | `RequireModule{Module: "commerce"}` (or `"commerce.shipping"`) on each module's route groups (ADR-0005 §7). Jobs and queued listeners check the same entitlement (`ShouldQueue`, `tenancy.Job`). | `404`. The module is invisible, not forbidden (vision principle 2). |
 | 5 | **Role ability** | `auth.Authorize(r, policies.X(...))` in the handler, or the form's `Authorize` method (`authorization.md#checking-abilities`, `#authorizing-a-form`) | `403`, or `404` through `auth.DenyAsNotFound()` where existence must stay hidden |
-| 6 | **Record scope** | Scoped route-model loading (`model.Query[T]().Scope(...).FromRoute(...)`, ADR-0004), plus ownership rules (a customer sees only their own orders) | `404` |
+| 6 | **Record scope** | Route models load from the bound tenant database (`model.FromRoute`), so another tenant's record does not exist there (ADR-0008 §3.5), plus ownership rules (a customer sees only their own orders) | `404` |
 
 **Entitlements gate modules before roles are checked.** That gives three results:
 - a role never grants anything in a module that the tenant's plan does not include;
@@ -67,7 +67,7 @@ MVP: a single operator role with full access (COR-03). R2: the roles below (COR-
 | Suspend or reactivate a tenant | ✓ | ✓ | – | ✓ (billing reasons only) | – |
 | Cancel a tenant | ✓ | ✓ | – | ✓ | – |
 | Purge a tenant (re-auth) | ✓ | – | – | – | – |
-| Move a tenant between pool and silo (re-auth, COR-23) | ✓ | ✓ | – | – | – |
+| Move a tenant's database to another or a dedicated cluster (re-auth, COR-23, ADR-0008 §7.3) | ✓ | ✓ | – | – | – |
 | Manage tenant domains and TLS status | ✓ | ✓ | ✓ (view, retry verification) | – | – |
 | Manage the plan catalogue (including public fields) | ✓ | – | – | ✓ | – |
 | Billing records: subscriptions, invoices, manual payments | ✓ | – | – | ✓ | – |
@@ -92,7 +92,7 @@ No platform role can read or change tenant business data (orders, payments, lear
 | Reason | Required (text plus a ticket reference) |
 | Duration | Default 60 minutes, maximum 4 hours. It cannot be extended: a new grant is needed. |
 | Scope | `read` by default: every non-GET request is refused. `write` needs re-auth, and tenant approval when the tenant's policy says so. |
-| Consent (Q35) | Tenant setting `impersonation_policy`: `reason_only` (standard plans) or `approval_required` (enterprise and silo). A request waits up to 24 hours for approval by the tenant `owner` or an `admin`. |
+| Consent (Q35) | Tenant setting `impersonation_policy`: `reason_only` (standard plans) or `approval_required` (enterprise tenants and tenants on a dedicated cluster). A request waits up to 24 hours for approval by the tenant `owner` or an `admin`. |
 | Never allowed | Changing passwords, MFA or email. Managing API keys or webhooks. Viewing or changing payment-provider credentials. Changing memberships or the owner. Data export. Deleting or cancelling the tenant. Approving another impersonation. |
 | Effective permissions | The **intersection** of the target user's permissions, the grant's scope and the deny list above |
 | Visibility | A banner for the whole session. Entries in the tenant audit log (ADM-03) and the platform audit. An email to the tenant owner when a session starts (proposal). |
@@ -198,7 +198,7 @@ The one MVP rule that saves R2 rework is that **every back-office action calls a
 
 - Every back-office resource has:
   - an authorization test per permission row that applies (`client.ActingAs(...)`, `authorization.md#testing`);
-  - the cross-tenant test `tenancytest.AssertIsolated` (ADR-0004).
+  - the cross-tenant test `tenancytest.AssertIsolated` (ADR-0008 §9).
 - Every module route group has an entitlement test: a tenant without the module gets `404` on every route.
 - In R2, an impersonation test proves the read-only scope, the deny list, expiry, and the audit entries.
 - Abilities are plain functions, so the permission matrix can also be unit-tested by calling `policies.X(...)(&user)` with users of each role (`authorization.md#testing`).

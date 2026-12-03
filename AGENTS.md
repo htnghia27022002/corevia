@@ -1,6 +1,6 @@
 # Corevia (code name `ecom`) — Laravel for Go Application
 
-This repository (code name `ecom`) is **Corevia**, a multi-tenant, modular business SaaS platform. Never hard-code the product name in code identifiers; it comes from configuration (`APP_NAME`) and tenant branding. Its first modules are Commerce, CMS, Learning and Assessment; CRM, TMS and Ticketing come later. It is a full-stack Laravel for Go application with an Inertia + React + TypeScript + Tailwind frontend. See ADR-0004 (tenancy), ADR-0005 (modules) and ADR-0006 (deployment) in `docs/architecture/adr/`.
+This repository (code name `ecom`) is **Corevia**, a multi-tenant, modular business SaaS platform. Never hard-code the product name in code identifiers; it comes from configuration (`APP_NAME`) and tenant branding. Its first modules are Commerce, CMS, Learning and Assessment; CRM, TMS and Ticketing come later. It is a full-stack Laravel for Go application with an Inertia + React + TypeScript + Tailwind frontend. See ADR-0004 (tenancy), ADR-0008 (central and per-tenant databases), ADR-0005 (modules) and ADR-0006 (deployment) in `docs/architecture/adr/`.
 
 ## Language Rule (mandatory)
 
@@ -62,16 +62,17 @@ Features go through Requirements → Architecture → Development → Review →
 
 ### Developer checklist for multi-tenant, modular code
 
-See ADR-0004, ADR-0005 and ADR-0006 in `docs/architecture/adr/`.
+See ADR-0004, ADR-0005, ADR-0006 and ADR-0008 in `docs/architecture/adr/`.
 
-- Every tenant-owned table has `tenant_id`, an index that starts with `tenant_id`, unique constraints that include `tenant_id`, and an RLS policy (`tenancy.EnableRLS`). Platform-level tables are on the allow-list, with a reason.
-- Query tenant data only through the tenant scope, and load route models through the scoped query, so a record of another tenant answers 404.
-- Propagate the tenant context: jobs, queued listeners, workflows and broadcast events carry `TenantID`. Jobs use the `tenancy.Job` middleware, and `r.Background`, `db.Outside` and goroutines re-enter `tenancy.Run`. Never run a session-level `SET`.
-- Put the tenant in every shared key: cache and rate-limit keys, storage paths (`tenants/{id}/...`), search filters and channel names (`t.{tenant}.…`).
+- Tenant data lives in the tenant's own database. Tenant tables have no `tenant_id` column, and their unique constraints and indexes are per database (`unique (sku)`). Central tables are on the central allow-list, with a reason.
+- Register tenant migrations in the tenant set (Core: `database/migrations/tenant`; modules: their exported tenant list). Never register them in `migrations.All` or with `app.Migrations`. Write every migration as expand/contract.
+- Run all tenant work inside a resolved tenant connection: requests through `tenancy.Scope` / `tenancy.ResolveHost`, jobs and queued listeners with an explicit `TenantID` and the `tenancy.Job` middleware, workflow steps, commands and `r.Background` / `db.Outside` / goroutines through `tenancy.Run`. Load route models on that connection, so another tenant's record answers 404.
+- Never query the central database from module code. Use Core contracts. Never call `db.Open` or name the `central` connection outside Core's tenancy package.
+- Include the tenant ID in every shared key, because record IDs repeat across tenants: cache and rate-limit keys, lock names, storage paths (`tenants/{id}/...`), queue payloads, `StartOnce` keys and workflow tokens, search filters, and channel names (`t.{tenant}.…`).
 - Module code lives in `modules/<name>/internal/`, in tables prefixed `<name>_`, and is registered in the module's `Register`. Never import another module's `internal/` or query another module's tables. Use its `contract` functions or `events`.
-- Reference people through the Core Contact (`contact_id`). Never add a module-local copy of name, email or phone.
+- Reference people through the Core Contact (`contact_id`). Never add a module-local copy of name, email or phone. Reference staff by their central user ID, without a foreign key, and read their details through a Core contract.
 - Module jobs and workflows default to the module's queue (`JobOptions`/`WorkflowOptions`), and module routes are behind `RequireModule`.
-- Every tenant-owned resource has a cross-tenant test (`tenancytest.AssertIsolated`). The boundary and schema guard tests in `tests/architecture` must stay green.
+- Every tenant-owned resource has a cross-tenant test (`tenancytest.AssertIsolated`). The boundary, migration-set, schema and central-access guards in `tests/architecture` must stay green.
 
 ## Skills
 

@@ -6,6 +6,12 @@
 - Approval: accepted by the product owner on 2026-12-03, directly in the planning conversation.
 - Related: ADR-0004 (tenancy), ADR-0005 (modules), ADR-0006 (deployment). Catalogue: COR-03, COR-04, COR-05, COR-08, COR-09, COR-10, COR-11, COR-12, COR-13, COR-15, COR-16, COR-20, COR-25, COR-26, SIGN-01 to SIGN-12 (which replace COR-24), ADM-03, ADM-09. Questions: Q13, Q28, Q29, Q30, Q33, Q35, Q36, Q39, Q40. Decisions: D14, D17, D20.
 - Companion documents: `docs/architecture/domain-model.md`, `docs/architecture/roles-and-permissions.md`, `docs/architecture/state-machines.md`
+- Amended by ADR-0008 (2026-12-03, central database and one database per tenant):
+  - The control plane uses **only the central database**. It never opens a tenant database for its own screens.
+  - `ProvisionTenant` now also creates the tenant's database and role, migrates and seeds it, through the durable workflow `ProvisionTenantDatabase` (§5.1, ADR-0008 §6.1).
+  - Isolation from operators rests on separate databases and per-tenant database roles instead of RLS. Impersonation reads the impersonated tenant's own database inside `tenancy.Run`; metrics read only the central `core_tenant_usage`.
+  - Operators and staff are central `users`; end users are `users` rows in their tenant's database.
+  - Mentions of RLS, `app_runtime`, `NOBYPASSRLS` and silo tenants below are read in that light; the affected passages say so inline.
 
 ## Context
 
@@ -15,7 +21,7 @@ The product owner asked two questions:
 
 What is already decided and constrains the answer:
 - ADR-0004 §3 already reserves `admin.<platform-domain>` for the "platform admin" surface: no tenant, platform tables only. ADR-0006 routes `admin.` to the `web-backoffice` role.
-- ADR-0004 §2: the runtime database role `app_runtime` is `NOBYPASSRLS`. Every tenant-owned table has a fail-closed RLS policy. Only the migrator role bypasses RLS, and only the deploy step holds its URL.
+- ADR-0004 §2 (superseded by ADR-0008): the runtime database role `app_runtime` is `NOBYPASSRLS`. Every tenant-owned table has a fail-closed RLS policy. Only the migrator role bypasses RLS, and only the deploy step holds its URL. *Since ADR-0008: tenant data is in per-tenant databases; the runtime's central role cannot connect to them, and each tenant's role connects only to its own database.*
 - ADR-0005: Platform Core lives in the root packages and must never import `app/modules/...`. Modules reach Core, never the other way round. The boundary test enforces it.
 - The framework allows **one `auth.Session` middleware for one user type**. Roles such as administrators are stored on the user and checked in abilities (`authentication.md#the-session-middleware`). The identity proposal D17 (open as Q33) puts operators and tenant staff in one identity store, with memberships for staff only.
 - D14: tenant billing is manual and offline at the MVP. D20: each tenant collects money through its own merchant account. The platform's merchant account is used only to bill tenants.
@@ -34,13 +40,13 @@ Forces:
 
 | Surface | Host | Who | Data it may touch |
 |---|---|---|---|
-| **Control plane** (operator console) | `admin.<platform-domain>` | Platform operators only | Platform-level tables only (`core_tenants`, `core_tenant_domains`, `core_plans`, `core_tenant_modules`, `core_tenant_usage`, `core_platform_audit`, `core_impersonation_grants`, and the billing tables from R2) |
-| Tenant back office | `app.<platform-domain>/t/{tenant}/...` | Tenant staff, by membership | The tenant's own data, inside `tenancy.Run` |
-| Tenant storefront and learner area | `{tenant}.<platform-domain>` or a custom domain | Guests, customers, learners | The tenant's own data, inside `tenancy.Run` |
+| **Control plane** (operator console) | `admin.<platform-domain>` | Platform operators only | The **central database** only (`core_tenants`, `core_tenant_databases`, `core_db_clusters`, `core_tenant_domains`, `core_plans`, `core_tenant_modules`, `core_tenant_usage`, `core_platform_audit`, `core_impersonation_grants`, and the billing tables from R2) |
+| Tenant back office | `app.<platform-domain>/t/{tenant}/...` | Tenant staff, by membership | The tenant's own database, inside `tenancy.Run` |
+| Tenant storefront and learner area | `{tenant}.<platform-domain>` or a custom domain | Guests, customers, learners | The tenant's own database, inside `tenancy.Run` |
 | Public API | `api.<platform-domain>` | API credentials of one tenant | The tenant's own data |
 
 The control plane holds:
-- the tenant registry and the tenant lifecycle (COR-05, COR-08);
+- the tenant registry and the tenant lifecycle (COR-05, COR-08), including each tenant's database status, schema version and cluster (ADR-0008);
 - plans, entitlements and sub-entitlements (COR-04);
 - provisioning (COR-05) and domains (COR-07);
 - platform health: queue depth from `queue.From(ctx).Sizes(...)` (`queues.md#counting-jobs`), failed workflow runs (`workflow:list --status failed`, `workflows.md#commands`), and per-tenant usage;
@@ -52,8 +58,8 @@ The control plane holds:
 **It is built in Platform Core, never on top of a business module.**
 - Its handlers live in Core packages (`handlers/<resource>/`, for example `handlers/tenants`, `handlers/tenantplans`, `handlers/tenantsuspensions`), and its routes are a domain group in `routes/web.go`: `route.Domain(<admin host>).Group(...)` (`routing.md#domain-routing`). Routes with a domain take precedence over routes without one, so the admin host never falls through to tenant routes.
 - The ADR-0005 boundary test already fails when a Core package imports a module. The control plane therefore cannot depend on Commerce by construction.
-- **Provisioning only writes Core tables**, in one transaction, and then dispatches the Core event `TenantProvisioned{TenantID, Modules}`. Each entitled module seeds its own defaults in a queued listener that is idempotent (keyed by the tenant) and reports back through a Core contract (`core_tenant_modules.ready_at`). A failing module listener leaves that module "not ready" for that tenant. It does not roll back or block the tenant, and the other modules are unaffected.
-- **Suspension, reactivation and plan changes only write Core tables.** Modules learn about them through `RequireModule` and the tenant status check in `tenancy.Scope`, which read Core tables (cached per tenant). No module code has to run for a suspension to take effect.
+- **Provisioning writes central Core tables** in one transaction, then **creates the tenant database** through the Core workflow `ProvisionTenantDatabase` (create the role and the database, run the tenant migrations, seed Core defaults, mark ready; ADR-0008 §6.1), and then dispatches the Core event `TenantProvisioned{TenantID, Modules}`. Each entitled module seeds its own defaults in the tenant database in a queued listener that is idempotent (keyed by the tenant) and reports back through a Core contract (`core_tenant_modules.ready_at`). A failing module listener leaves that module "not ready" for that tenant. It does not roll back or block the tenant, and the other modules are unaffected.
+- **Suspension, reactivation and plan changes only write central Core tables.** Modules learn about them through `RequireModule` and the tenant status check in `tenancy.Scope`, which read central Core tables (cached per tenant). No module code has to run for a suspension to take effect.
 - Control-plane jobs run on the `core` queue only (ADR-0006), so a backlog on `commerce` or `assessment` never delays a suspension or a provisioning step.
 - Process role: in Phase 1, `admin.` is served by `web-backoffice`, as ADR-0006 says. In Phase 2, it gets its **own deployment of the same role** (`web-control`, one or two replicas, its own hostname at the ingress), so tenant back-office load cannot starve the control plane, and the ingress can apply the IP allow-list at the edge too. This is a deployment change only.
 
@@ -69,7 +75,7 @@ The control plane holds:
 | Short sessions | An `OperatorSession` route middleware stores `authenticated_at` and `last_seen_at` in the session. Idle timeout 30 minutes, absolute lifetime 12 hours (proposals). It invalidates the session when either passes. | `session.md` (session data, `Invalidate`) |
 | No "remember me" | Operator sign-in always passes `false` as the remember argument. The `remember_web` cookie would otherwise last 400 days. | `authentication.md#remembering-users` |
 | Optional IP allow-list | A middleware with settings reads `OPERATOR_ALLOWED_CIDRS` (read once in `configure`) and answers `404` when `r.IP()` is outside the list. Needs the ingress in `m.Proxies`. | `requests.md`, `middleware.md#middleware-with-settings`, `middleware.md#trusting-proxies` |
-| Re-authentication for dangerous actions | Purge, silo move, a write-scope impersonation grant and changing operator roles ask for the password and a fresh TOTP code (valid for 5 minutes). | Application code |
+| Re-authentication for dangerous actions | Purge, moving a tenant database to another cluster, a write-scope impersonation grant and changing operator roles ask for the password and a fresh TOTP code (valid for 5 minutes). | Application code |
 | Login throttling | Rate limit on failed attempts, keyed by email and IP | `authentication.md#throttling-login-attempts` |
 | Audit | Every non-GET operator request writes `core_platform_audit` (operator, action, target tenant, IP, user agent) | Application code |
 
@@ -93,7 +99,7 @@ Rules:
   - it is excluded from tenant billing and from revenue metrics (GMV of the operator's own sales is not platform GMV);
   - it gets an internal plan with every module.
 - **It is not literally ID 0.** The name "tenant zero" is only a nickname. A Go `int64` zero value means "no tenant set", so a bug that forgets to set `TenantID` must never land in a real tenant. The house tenant gets an ordinary ID, created by a seeder or a `tenants:create-house` command. A partial unique index (`unique (is_house) where is_house`) allows at most one house tenant.
-- **Isolation is the same as for everyone else.** The house tenant's data is under RLS. Operators reach it as *staff members of the house tenant* on `app.<domain>/t/<house>`, with their staff identity, never through the control plane.
+- **Isolation is the same as for everyone else.** The house tenant's data is in its own tenant database (ADR-0008 §10). Operators reach it as *staff members of the house tenant* on `app.<domain>/t/<house>`, with their staff identity, never through the control plane.
 - **Tenant admins as house customers.** In the house tenant, a customer tenant's admin is a Contact (and, with CRM, an organisation linked to the customer tenant). A tenant admin who opens a support ticket or takes an onboarding course uses an end-user account of the house tenant. That is a second login (D17, Q33(a)). Single sign-on from a tenant back office into the house portal is a later option (open decision).
 - **Linking house records to customer tenants** (for example a ticket that is about tenant `acme`) uses an external reference on the house tenant's Contact or organisation (`platform_tenant_id`). It is filled through the house tenant's ordinary integration surfaces: import at first, then the public API and webhooks (COR-21, COR-22). Core never writes into module tables of the house tenant, because Core cannot import modules (ADR-0005).
 - **Data roles.** For the house tenant's data, our company is the **controller**, not a processor. The house tenant's privacy notice is our own.
@@ -130,7 +136,7 @@ Cross-tenant access by the operator is limited to **two paths**.
 
 **(a) Aggregated, read-only platform metrics.**
 - GMV, orders per day, active learners, storage, staff seats and usage against quotas are written into the platform-level table `core_tenant_usage` (tenant, meter, period, value). Money is stored in minor units.
-- Modules write their own meters through a Core metering function, called from their own listeners or from a per-tenant job that runs inside `tenancy.Run` (ADR-0004: a scheduled `OnOneRunner` task fans out one job per tenant, `scheduling.md#running-on-one-runner`). Core never reads module tables, and no process needs to bypass RLS.
+- Modules write their own meters through a Core metering function, called from their own listeners or from a per-tenant job that runs inside `tenancy.Run` (a scheduled `OnOneRunner` task fans out one job per tenant, `scheduling.md#running-on-one-runner`). The metering function writes to the central database on the `central` connection, for the tenant in the context only (ADR-0008 §3.4). Core never reads module tables, and no process queries several tenant databases (ADR-0008 §8).
 - The table holds aggregates only: no names, emails, addresses, order lines or payment details.
 - The control plane, the operator dashboard (COR-20) and quotas (COR-09) read only this table.
 
@@ -139,7 +145,7 @@ Cross-tenant access by the operator is limited to **two paths**.
 - **What:** one named back-office staff user of one tenant. End users (customers and learners) are never impersonated: their data is reached, if at all, through the tenant's staff screens during a staff impersonation.
 - **Reason and time limit:** a reason is required (free text plus a ticket reference). The default duration is 60 minutes and the maximum is 4 hours (proposals).
 - **Scope:** **read-only by default**. Every non-GET request is refused during a read-only impersonation. A write scope needs a stronger reason and, when the tenant requires approval, the tenant's approval for write access.
-- **Consent (Q35):** a tenant setting `impersonation_policy` with the values `reason_only` (the default for standard plans) or `approval_required` (the default for enterprise and silo tenants). With `approval_required`, a tenant owner or admin approves or rejects the request in the back office. The request expires when nobody answers within 24 hours.
+- **Consent (Q35):** a tenant setting `impersonation_policy` with the values `reason_only` (the default for standard plans) or `approval_required` (the default for enterprise tenants and tenants on a dedicated cluster). With `approval_required`, a tenant owner or admin approves or rejects the request in the back office. The request expires when nobody answers within 24 hours.
 - **Actions never allowed while impersonating**, even with a write scope:
   - changing passwords, MFA or email;
   - creating API keys;
@@ -154,15 +160,15 @@ Cross-tenant access by the operator is limited to **two paths**.
   3. The handler consumes the grant atomically (`update ... where consumed_at is null`), logs in the target with `auth.Login(r, &user, false)` (`authentication.md#logging-in-a-user-you-already-have`), and stores the grant ID in the session.
   4. An `Impersonation` middleware on the back-office group checks the grant on each request (expiry, `ended_at`, scope), shares the banner prop, and audits writes.
   5. Ending the session uses `r.Session().Invalidate()` (`session.md`), **not `auth.Logout`**. `auth.Logout` also logs out the target user's "remember me" cookies on every device (`authentication.md#logging-out`), which would sign the real user out.
-- **The tenant's data is read inside `tenancy.Run` for that tenant, under RLS**, exactly as for the real user. Impersonation adds no bypass.
+- **The tenant's data is read inside `tenancy.Run` for that tenant, in that tenant's own database and with that tenant's database role**, exactly as for the real user. Impersonation adds no bypass. The grant itself, and the target staff user, are central. The tenant audit entries are written in the tenant database with the grant ID as a plain reference.
 
 **Why only these two paths:**
 - **Processor role (Q13).** For tenant data we act only on the tenant's documented instructions. A console that browses or edits any tenant's orders, payments or learners turns every operator into a standing data user. That is hard to justify in the processing agreement and under Vietnam's personal data rules.
-- **RLS bypass risk.** A super-admin path that reads tenant tables needs either a `BYPASSRLS` runtime role or queries that skip the tenant scope. Either way, one bug or one stolen operator session exposes every tenant at once. The fail-closed guarantee of ADR-0004, and the schema guard and `AssertIsolated` tests, would then no longer describe the real system.
+- **Bypass risk.** A super-admin path that reads tenant tables needs runtime credentials that reach every tenant database (formerly a `BYPASSRLS` role, ADR-0004). Either way, one bug or one stolen operator session exposes every tenant at once. The fail-closed guarantee of ADR-0008, and the guard and `AssertIsolated` tests, would then no longer describe the real system.
 - **Least privilege.** Metrics need aggregates, not rows. Support needs one tenant's screens for one hour, with the tenant's knowledge, not standing access to everyone.
 - **Trust as a product feature.** Vision principle 3 already promises "audited, time-limited impersonation". This ADR makes it the only way in.
 
-**System operations are not "operator access".** Provisioning, export (COR-15), purge (COR-16) and the per-tenant metering jobs run as system jobs inside `tenancy.Run` for one tenant, under RLS. They do not show tenant rows to operators. An export started by the operator at offboarding is delivered to the tenant owner, not to the operator (a change to COR-15, see "Open decisions").
+**System operations are not "operator access".** Provisioning, export (COR-15), purge (COR-16) and the per-tenant metering jobs run as system jobs for one tenant at a time: inside `tenancy.Run`, or, for creating, migrating and dropping the database itself, with the provisioning and migrator roles (ADR-0008 §3.2, §6). They do not show tenant rows to operators. An export started by the operator at offboarding is delivered to the tenant owner, not to the operator (a change to COR-15, see "Open decisions").
 
 ### 5. Self-service signup (deferred), extension points required now
 
@@ -186,8 +192,8 @@ The product owner wants public self-service signup and payment for clients, deli
   - Console: a key generated when the form is rendered, so a double submit returns the same tenant.
   - Signup: `signup:<tenant_id>` of the pending row. A retried payment webhook is first de-duplicated by `core_billing_events (provider, provider_event_id)`. Even if it is processed twice, `ProvisionTenant` finds the key and the status already past `pending_*`, and returns the existing tenant. It never creates a second tenant.
   - Signing up again with an email that is still pending resends the verification instead of creating a row (SIGN-02).
-- **What the transaction writes:** in one transaction, the tenant (or its pending row), the primary domain, entitlements copied from the plan, settings defaults, and the owner membership or invitation. It then dispatches `core.TenantProvisioned`. Module seeding stays asynchronous and idempotent (§1).
-- It is an **action**, not a durable workflow. Its work is one transaction plus events (`database.md#transactions`, `events.md#database-transactions`).
+- **What the transaction writes:** in one central transaction, the tenant (or its pending row), the primary domain, entitlements copied from the plan, the owner membership or invitation, and the `core_tenant_databases` row (`creating`). It starts the `ProvisionTenantDatabase` workflow with `workflow.StartOnce` keyed by the tenant, inside the same transaction (`workflows.md#starting-a-run-once`). Settings defaults are seeded in the tenant database by the workflow. The workflow dispatches `core.TenantProvisioned` when the database is ready. Module seeding stays asynchronous and idempotent (§1).
+- `ProvisionTenant` stays an **action** and the single entry point. The infrastructure part (role, database, migrations, seeding) is a **durable workflow**, because it has several external side effects that must each happen once, with retries and a cleanup on failure (ADR-0008 §6.1, `state-machines.md` §0.1).
 - **The SS wrapper.** The process that waits for verification, approval and payment is a workflow, `SignUpTenant`:
   - started with `workflow.StartOnce` keyed by the pending tenant's ID;
   - waits for each gate's token with `run.WaitWithin`;
@@ -205,7 +211,7 @@ The `core_tenants.status` enum gets **every** state now, even the ones the MVP n
 - `pending_verification`: the signup is registered, but the email is not verified. Nothing is reachable on a tenant host. Tenant resolution shows the neutral page (COR-02).
 - `pending_approval`: verified, and waiting in the operator's approval queue (SIGN-12).
 - `pending_payment`: verified (and approved, when required), waiting for the first payment.
-- `provisioning`: the short technical state while the provisioning transaction and module seeding run.
+- `provisioning`: the short technical state while the tenant database is created, migrated and seeded, and module seeding runs. Its sub-steps are in `core_tenants.provisioning_step`: `creating_database`, `migrating`, `seeding`, or `failed` (ADR-0008 §6.1, `state-machines.md` §1).
 - `past_due`: a payment failed. The grace period runs (§3, R2).
 - At the MVP, the operator creates `trial` or `active` tenants through `provisioning`, and suspends and reactivates them by hand. R2 (COR-08, COR-16) uses `past_due`, `cancelled` and `purged`, and SS uses the three `pending_*` states.
 - Transitions, guards and timers: `state-machines.md` §1.
@@ -327,11 +333,11 @@ The console connects with a `BYPASSRLS` role, or with a "platform" mode of the t
 |---|---|
 | Complexity | Low at first: reuse module screens without a tenant filter |
 | Cost | Low to build. High in risk and compliance. |
-| Scalability | Cross-tenant queries scan the whole pool. They do not work for silo tenants without connecting to every silo. |
+| Scalability | Cross-tenant queries scan the whole pool. Since ADR-0008 they would have to connect to every tenant database. |
 | Security | Worst. One bug or one stolen operator session reads or changes everything. The RLS guarantee becomes optional. |
 
 **Pros:** fastest support. **Cons:**
-- contradicts ADR-0004 (fail closed, `app_runtime` is `NOBYPASSRLS`) and ADR-0005 (Core would read module tables);
+- contradicts ADR-0004 (fail closed, `app_runtime` is `NOBYPASSRLS`; since ADR-0008, per-tenant databases and roles) and ADR-0005 (Core would read module tables);
 - breaks the processor role (Q13) and vision principle 3;
 - every module screen would need a second, unscoped code path.
 
@@ -369,7 +375,7 @@ The control plane is Platform Core code on its own host, with stricter session r
 | Complexity | Medium: a host group, operator middleware, an impersonation grant flow and metering |
 | Cost | Low: same binary, same database, same pipeline |
 | Scalability | The registry stays local and cached. Phase 2 gives the control plane its own deployment. |
-| Security | Operators hold no tenant data access except impersonation. RLS stays unconditional. |
+| Security | Operators hold no tenant data access except impersonation. Per-tenant databases and roles stay unconditional (ADR-0008). |
 | Team familiarity | High: same framework patterns as the rest of Core |
 
 **Pros:**
@@ -385,7 +391,7 @@ The control plane is Platform Core code on its own host, with stricter session r
 
 ## Trade-off analysis
 
-- **Separation vs simplicity.** The real risks are data access and availability of the provisioning and suspension levers, not code location. Option C handles data access by policy and RLS, and availability by queue isolation (the `core` queue), Core-only writes and a separate Phase 2 deployment. Option B adds a network boundary that mainly protects against our own bad deploys. Expand/contract migrations and staged rollouts (ADR-0006) already address those.
+- **Separation vs simplicity.** The real risks are data access and availability of the provisioning and suspension levers, not code location. Option C handles data access by policy and per-tenant databases (ADR-0008), and availability by queue isolation (the `core` queue), Core-only writes and a separate Phase 2 deployment. Option B adds a network boundary that mainly protects against our own bad deploys. Expand/contract migrations and staged rollouts (ADR-0006) already address those.
 - **Dogfooding vs coupling.** Using the house tenant for support, CRM, the marketing site and onboarding is low-risk: if Learning breaks, our onboarding academy is down, but no tenant is affected. Using it for **platform revenue** is high-coupling, so it waits behind explicit criteria.
 - **Support speed vs least privilege.** A read-only, time-limited impersonation adds about a minute to a support case, and up to a day when the tenant requires approval. That is the price of being able to say "our staff cannot see your data without leaving a trace".
 
@@ -393,7 +399,7 @@ The control plane is Platform Core code on its own host, with stricter session r
 
 - Positive:
   - The operator's most important levers (provision, suspend, change plan) depend only on Core tables and the `core` queue.
-  - No runtime path bypasses RLS. Isolation tests stay a true statement about production.
+  - No runtime path reaches several tenant databases (ADR-0008). Isolation tests stay a true statement about production.
   - The operator dogfoods CMS and Learning from the MVP, and Ticketing and CRM from R3, with no special code.
   - Tenant billing can start manual, move to an external provider, and maybe later to the house Commerce, without changing the lifecycle state machine.
 - Negative / technical debt:
@@ -411,14 +417,14 @@ The control plane is Platform Core code on its own host, with stricter session r
 |---|---|
 | COR-03 | Console on `admin.<platform-domain>`, operator identity (`kind = 'operator'`), MFA (MVP), short sessions, optional IP allow-list, platform audit |
 | COR-04 | Entitlements stay platform-level Core data, managed only in the control plane. Plans get public-facing fields from the MVP (§5.3) |
-| COR-05 | Provisioning goes through the single idempotent action `ProvisionTenant` (§5.1). It writes Core tables only, plus a `TenantProvisioned` event. Module seeding is asynchronous and idempotent, with a per-module readiness flag |
+| COR-05 | Provisioning goes through the single idempotent action `ProvisionTenant` (§5.1). It writes central Core tables and starts the `ProvisionTenantDatabase` workflow, which creates, migrates and seeds the tenant database (ADR-0008 §6.1), then emits `TenantProvisioned`. Module seeding is asynchronous and idempotent, with a per-module readiness flag |
 | COR-08 | The lifecycle gains the `past_due`, `pending_verification`, `pending_approval` and `pending_payment` states (§5.2). It reacts to normalised billing events. The house tenant is exempt from automatic transitions (see `state-machines.md`) |
 | COR-09, COR-20 | Read only from `core_tenant_usage`, written by modules |
 | COR-10, COR-11 | Behind a Core billing contract. First provider is external. House Commerce only after the switch criteria |
 | COR-12 | Platform roles as in `roles-and-permissions.md` |
 | COR-13 | Staff-only, read-only by default, signed single-use hand-off, consent per tenant setting, deny list |
 | COR-15 | An operator-started export is delivered to the tenant owner, not the operator |
-| COR-16 | Purge runs as a per-tenant system workflow under RLS, never with a bypass role |
+| COR-16 | Purge runs as a per-tenant system workflow that ends with `DROP DATABASE` for the tenant database (ADR-0008 §6.3), never with runtime access to other tenants |
 | COR-25 | The house tenant (§2): seeded through `ProvisionTenant`, internal plan, marketing site on `www.` with the apex redirect |
 | COR-26 | Aggregated platform metrics (§4(a)), the only cross-tenant read path besides impersonation |
 | SIGN-01 to SIGN-12 (replace COR-24) | Self-service signup, delivered last (wave SS). They reuse the extension points of §5: the lifecycle gates and `ProvisionTenant`, the plan public fields, the billing contract, Core signup routes on `www.` with the house CMS for marketing content, and the abuse hooks |
@@ -441,7 +447,7 @@ The control plane is Platform Core code on its own host, with stricter session r
 1. Name decided: Corevia. Still open: check availability, then register `corevia.com`, `corevia.vn` and a separate storefront domain (see "Domain map").
 2. Operator MFA in the MVP: decided (COR-03). Still open: approve a TOTP library, or accept the email-code fallback (C1).
 3. Approve the house tenant and its first uses: marketing site (CMS) and onboarding academy (Learning) from the MVP modules, and support (Ticketing) and sales (CRM) from R3.
-4. Q35: impersonation consent defaults (`reason_only` for standard plans, `approval_required` for enterprise and silo tenants), read-only by default, 60 minutes default and 4 hours maximum.
+4. Q35: impersonation consent defaults (`reason_only` for standard plans, `approval_required` for enterprise tenants and tenants on a dedicated cluster), read-only by default, 60 minutes default and 4 hours maximum.
 5. Q30, together with Q29: choose the first external billing provider for R2. Agree that house Commerce billing waits for the six criteria in §3.
 6. COR-15: an operator-started export goes to the tenant owner, not to the operator.
 7. Whether single sign-on from a tenant back office into the house support and academy portals is wanted. Until then, tenant admins use a second, end-user login.

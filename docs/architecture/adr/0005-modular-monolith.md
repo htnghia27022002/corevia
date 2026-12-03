@@ -3,7 +3,8 @@
 - Status: accepted
 - Date: 2026-12-03
 - Deciders: product owner (decisions approved 2026-12-03), tech lead
-- Related: ADR-0004 (tenancy), ADR-0006 (per-module scaling)
+- Related: ADR-0004 (tenancy), ADR-0006 (per-module scaling), ADR-0008 (central database and one database per tenant)
+- Amended by ADR-0008 (2026-12-03): module tables live in each tenant database, module migrations belong to the tenant migration set (not `app.Migrations`), and Core tables are split between the central database and the tenant databases. The affected sections (§3, §4, §5, §6, §7, §9) say so inline.
 
 ## Context
 
@@ -43,7 +44,8 @@ routes/                     Core routes (auth, platform admin, back-office shell
 models/ handlers/ actions/  Platform Core (tenants, identity, roles, entitlements,
 jobs/ listeners/ services/  files, notifications, settings, audit, Contact/Party,
 tenancy/ middleware/        activity timeline)
-database/migrations/        Core migrations (core_* tables, framework tables)
+database/migrations/        Core central migrations (central core_* tables, framework tables)
+database/migrations/tenant/ Core tenant migrations (tenant-database core_* tables, end-user users)
 
 modules/commerce/
   commerce.go               package commerce: Module, New(), Register(app)
@@ -57,7 +59,7 @@ modules/commerce/
     listeners/              listeners.All (reacting to other modules' events)
     workflows/              workflows.All; WorkflowOptions{Queue: "commerce"}
     routes/                 Web (storefront + back office groups), API, Channels
-    migrations/             All []db.Migration, names timestamped like the app's
+    migrations/             All []db.Migration (tenant set, ADR-0008), names timestamped like the app's
     factories/ seeders/
     schedule.go
   tests/                    feature tests (package commerce_test, use app/tests.New)
@@ -73,7 +75,6 @@ Commerce is **one** bounded context. Catalog, orders, payments, inventory and sh
 ```go
 // modules/commerce/commerce.go (sketch)
 func (m *Module) Register(app *laravel.Registrar) error {
-	app.Migrations(migrations.All...)
 	app.Web(routes.Web)
 	app.API(routes.API)
 	app.Channels(routes.Channels)
@@ -89,7 +90,7 @@ func (m *Module) Register(app *laravel.Registrar) error {
 ```
 
 Every method above exists on `*laravel.Registrar` (`go doc go.laravel.com Registrar`). Facts from `packages.md`:
-- Package migrations run together with the app's, in name order, and `RefreshDatabase` builds them for tests.
+- Package migrations added with `app.Migrations` run together with the app's on the **default (central) database**, in name order (`migrations.md#package-migrations`). **Modules therefore never call `app.Migrations`** (ADR-0008 §5.1). Each module's root package exports its tenant migration list (for example `commerce.TenantMigrations()`), and `bootstrap` concatenates the lists into the tenant migration set, which `tenants:migrate` runs on every tenant database. A guard test fails when a module's `Register` calls `app.Migrations`.
 - Package listeners are registered with `app.Listeners(laravel.Listen(...))`.
 - The application's own options apply after all packages.
 - `Register` may run more than once, so it must assign its state and never append to it.
@@ -99,7 +100,9 @@ Route names, command names, seeder names and channel patterns start with the mod
 ### 4. Data ownership: table prefixes, not Postgres schemas
 
 **Decision: per-module table prefixes.** Tables are named `core_*`, `commerce_*`, `cms_*`, `learning_*`, `assessment_*`, and later `crm_*`, `tms_*`, `ticketing_*`.
-- Framework-managed tables (`users`, `sessions`, `cache`, `jobs`, `workflow_*`, `features`, `migrations`) keep their names and belong to Core.
+- Since ADR-0008, the prefixes apply **inside each tenant database**: every tenant database has the same `commerce_*`, `cms_*`, … tables, with no `tenant_id` column. Module tables never exist in the central database.
+- Core tables are split: control-plane tables (`core_tenants`, `core_plans`, `core_tenant_modules`, `core_memberships`, …) are in the central database, and tenant-owned Core tables (`core_contacts`, `core_activities`, `core_files`, `core_tenant_settings`, `core_audit_log`, …) are in each tenant database (ADR-0008 §1.1, `domain-model.md`).
+- Framework-managed tables (`sessions`, `cache`, `jobs`, `workflow_*`, `features`, `migrations`) keep their names, belong to Core and are central. `users` exists in both kinds of database: operators and staff in the central one, end users in each tenant database. Each tenant database also has its own `migrations` table.
 - Models return the prefixed name from `TableName()` (`models.md`).
 - Foreign keys to prefixed tables use `References("commerce_orders")`, because `Constrained()` derives `orders` from the column name (`schema.md#foreign-keys`).
 
@@ -114,13 +117,14 @@ Prefixes need nothing from the framework, and both humans and tests can check th
 
 Allowed:
 1. **Synchronous calls** through the provider's `contract` package: plain functions that take `context.Context` first and return DTOs, never internal models. Example: `learning/contract.GrantEnrollment(ctx, contactID, courseID, source)`.
-2. **Domain events** from the provider's `events` package, dispatched with `event.Dispatch` and handled by the consumer's listeners. Use queued listeners for anything slow (`events.md#queued-listeners`). Events dispatched in a transaction wait for the commit (`events.md#database-transactions`). Events carry `TenantID` and IDs, not models.
+2. **Domain events** from the provider's `events` package, dispatched with `event.Dispatch` and handled by the consumer's listeners. Use queued listeners for anything slow (`events.md#queued-listeners`). Events dispatched in a transaction wait for the commit (`events.md#database-transactions`). Events carry `TenantID` and IDs, not models. Record IDs repeat across tenant databases (ADR-0008 §4), so an ID is meaningful only together with its `TenantID`.
 
 Forbidden:
 - importing another module's `internal/` (the Go compiler rejects it);
 - importing another module's root package (it exists only for `bootstrap`);
 - reading or writing another module's tables, through models, the query builder or raw SQL;
-- foreign keys across module prefixes, except to `core_*` tables and `users`.
+- foreign keys across module prefixes, except to tenant-database `core_*` tables and the tenant database's `users` (end users). A foreign key never crosses databases: references to central data (staff users, plans) are plain IDs;
+- reading the central database from module code. Central data reaches modules only through Core contracts (ADR-0008 §3.4).
 
 The **module dependency graph is a declared DAG**, kept in the boundary test. A module may call `contract` packages only of modules listed as its dependencies. The reverse direction uses events. Go already forbids import cycles; the declared graph makes each new edge a reviewed decision.
 
@@ -156,7 +160,7 @@ Rules:
 
 ### 7. Module enablement per tenant (entitlements)
 
-- `core_tenant_modules(tenant_id, module, enabled_at, plan_limits jsonb)` is platform-level and is managed by operators and billing.
+- `core_tenant_modules(tenant_id, module, enabled_at, plan_limits jsonb)` is platform-level, lives in the **central** database, and is managed by operators and billing. Modules read it only through `RequireModule` and Core contracts.
 - Each module wraps its routes in `middleware.RequireModule{Module: "commerce"}`, a middleware with settings (`middleware.md#middleware-with-settings`). It answers `404` when the tenant does not have the module, and the result is cached per tenant.
 - Listeners and jobs of a disabled module skip the work: the queued listener's `ShouldQueue` and the `tenancy.Job` middleware check the entitlement (`events.md`, `queues.md#job-middleware`).
 - The navigation and Inertia shared props list only the enabled modules.
@@ -170,7 +174,7 @@ Rules:
 - `modules/Y/events` imports anything from `modules/Y/internal`;
 - a module's SQL or model `TableName()` refers to another module's prefix. This is a heuristic: string literals that contain `<prefix>_` in Go files under another module.
 
-The Go compiler enforces `internal/` on its own. The tenant schema guard (ADR-0004) runs in the same `tests/architecture` package.
+The Go compiler enforces `internal/` on its own. The migration-set, schema and central-access guards (ADR-0008 §9.3) run in the same `tests/architecture` package.
 
 ### 9. Extraction criteria
 
@@ -182,7 +186,7 @@ A module is extracted into a separate service only when at least one of these ho
 Extraction steps:
 1. Replace in-process `event.Dispatch` with a message bus. Use the outbox pattern: events are written in the transaction and published by a worker.
 2. Turn the `contract` functions into HTTP or gRPC clients with the same signatures.
-3. Move the module's tables into their own database. This is possible because no other module joins them.
+3. Move the module's tables out of the tenant databases into the extracted service's own per-tenant storage. This is possible because no other module joins them.
 
 ## Options considered
 
@@ -210,11 +214,11 @@ Extraction steps:
 | Dimension | Assessment |
 |---|---|
 | Complexity | Medium: package-per-module and a boundary test |
-| Cost | Low: one binary, one database |
+| Cost | Low: one binary (since ADR-0008: one central database plus one database per tenant) |
 | Scalability | Per-module workers and hot roles from the same binary (ADR-0006) |
 | Team familiarity | High: the same framework conventions inside each module |
 
-**Pros:** in-process transactions and events, compiler-checked privacy, a clear extraction path. **Cons:** one deploy for everything, and a shared database is still a shared failure domain.
+**Pros:** in-process transactions and events, compiler-checked privacy, a clear extraction path. **Cons:** one deploy for everything, and a tenant database (and the central database) is still shared by every module of that tenant.
 
 ## Trade-off analysis
 

@@ -1,13 +1,13 @@
 # Architecture overview
 
-The product is a **multi-tenant, modular business SaaS platform**. Tenants (customer organisations) sign up and turn on the modules they pay for. The first modules are Commerce, CMS, Learning and Assessment. CRM, TMS and Ticketing come later. See ADR-0004 (tenancy), ADR-0005 (modules), ADR-0006 (deployment) and ADR-0007 (control plane and house tenant).
+The product is a **multi-tenant, modular business SaaS platform**. Tenants (customer organisations) sign up and turn on the modules they pay for. The first modules are Commerce, CMS, Learning and Assessment. CRM, TMS and Ticketing come later. See ADR-0004 (tenancy), ADR-0005 (modules), ADR-0006 (deployment), ADR-0007 (control plane and house tenant) and ADR-0008 (central database and one database per tenant).
 
 ## Stack
 | Layer | Technology |
 |---|---|
 | Backend | Laravel Go (`go.laravel.com` v0.1.x, beta), Go 1.27, `net/http`. One binary that runs in several process roles (ADR-0006). |
 | Frontend | Inertia v3, React 19, TypeScript, Tailwind v4, Vite Plus |
-| Database | PostgreSQL. A shared pool database with `tenant_id` and Row-Level Security, plus optional silo databases for enterprise tenants (ADR-0004). Read replicas through `DB_READ_HOSTS`, PgBouncer in transaction mode. Tests use `<db>_test_N` copies created by `RefreshDatabase`. |
+| Database | PostgreSQL. **One central database** (control plane, identities of operators and staff, framework tables) plus **one database per tenant** (all tenant data, end-user accounts, no `tenant_id` columns), on one or more clusters listed in the central registry and opened at runtime with `db.Open` (ADR-0008). PgBouncer in transaction mode in front of every cluster. Central read replicas through `DB_READ_HOSTS`. Tests use `<db>_test_N` central copies from `RefreshDatabase`, plus tenant test databases from `tenancytest` (ADR-0008 §9). |
 | Cache / session / locks | Database drivers locally. Redis or Valkey in production. |
 | Queues | `database` locally, Laravel Cloud managed queues (Phase 1), Redis (Phase 2). One named queue per module. |
 | Files and media | S3-compatible object storage plus a CDN. Course video goes to a dedicated video provider. |
@@ -31,7 +31,7 @@ The product is a **multi-tenant, modular business SaaS platform**. Tenants (cust
  │ entitlements (modules per tenant) · Contact/Party · activity timeline ·     │
  │ files · notifications · settings · audit                                    │
  └─────────────────────────────────────────────────────────────────────────────┘
-   Each module: modules/<name>/ (Laravel package) · tables <name>_* · queue "<name>"
+   Each module: modules/<name>/ (Laravel package) · tables <name>_* in each tenant DB · queue "<name>"
 ```
 
 ## Layout (framework conventions, see `AGENTS.md`)
@@ -46,11 +46,14 @@ The product is a **multi-tenant, modular business SaaS platform**. Tenants (cust
 5. Every order or payment state change is idempotent and runs in a transaction or a durable workflow.
 6. Migrations are forward-only and follow expand/contract, so the old and new binaries run side by side.
 7. English only for all repository content (code, identifiers, comments, docs, commits).
-8. **Tenant isolation:**
-   - Every tenant-owned table has `tenant_id` and a fail-closed RLS policy.
-   - Every request, job, workflow step and per-tenant scheduled task runs inside `tenancy.Run`.
+8. **Tenant isolation (ADR-0008):**
+   - Every tenant has its own database. Tenant tables have no `tenant_id`; the central database holds only control-plane and platform data.
+   - Every request, job, workflow step and per-tenant scheduled task runs inside `tenancy.Run`, which binds the tenant's database. Without it, a query reaches the central database, where tenant tables do not exist: fail closed.
+   - Each tenant database has its own role that can connect to nothing else.
    - A record of another tenant answers 404.
-   - Isolation is proven by the schema guard test and by the cross-tenant test helper (ADR-0004).
+   - Record IDs repeat across tenants, so every shared key (cache, rate limits, storage paths, queue payloads, workflow keys, channels) carries the tenant.
+   - Tenant schema changes roll out tenant by tenant, expand/contract, with per-tenant versions in the central registry.
+   - Isolation is proven by the migration-set, schema and central-access guards and by the cross-tenant test helper.
 9. **Module boundaries:**
    - A module owns its `<name>_*` tables and its `internal/` code.
    - Other modules reach it only through its `contract` functions (along the declared dependency DAG) or its `events`.
@@ -64,7 +67,7 @@ The product is a **multi-tenant, modular business SaaS platform**. Tenants (cust
 ## Architecture documents
 | Document | Contents |
 |---|---|
-| [domain-model.md](domain-model.md) | Bounded contexts, the entities of each module, owners and table prefixes, tenant-scoped or platform-level, cross-module references, the proposed module DAG and the event catalogue |
+| [domain-model.md](domain-model.md) | Bounded contexts, the entities of each module, owners and table prefixes, tenant database or central database, cross-module references, the proposed module DAG and the event catalogue |
 | [roles-and-permissions.md](roles-and-permissions.md) | Platform roles and tenant roles, the permission matrices, impersonation rules, how roles map onto `auth.Ability`, and the MVP simplification (D7) |
 | [state-machines.md](state-machines.md) | Tenant lifecycle, order and order line, payment, stock reservation, shipment, enrollment and assessment attempt, with transitions, guards, events, idempotency, and which machines use durable workflows |
 
@@ -74,7 +77,8 @@ The product is a **multi-tenant, modular business SaaS platform**. Tenants (cust
 | [0001](adr/0001-laravel-go-stack.md) | Laravel Go + Inertia React + PostgreSQL | accepted |
 | [0002](adr/0002-agent-delivery-workflow.md) | Four-stage agent workflow with approval gates | accepted |
 | [0003](adr/0003-english-only.md) | English-only repository content | accepted |
-| [0004](adr/0004-multi-tenant-saas.md) | Multi-tenant SaaS: pool (`tenant_id` + RLS) by default, silo database for enterprise | accepted |
+| [0004](adr/0004-multi-tenant-saas.md) | Multi-tenant SaaS: tenant resolution and context propagation (still valid); pool (`tenant_id` + RLS) with silo databases (superseded) | accepted, data placement superseded by ADR-0008 |
 | [0005](adr/0005-modular-monolith.md) | Modular monolith: modules as in-app Laravel packages, table prefixes, contract/events only, boundary test | accepted |
 | [0006](adr/0006-deployment-and-scaling.md) | One binary in process roles, per-module queues and workers; Laravel Cloud, then Kubernetes | accepted |
 | [0007](adr/0007-control-plane-and-house-tenant.md) | Control plane on `admin.<platform-domain>` in Platform Core; house tenant dogfoods the modules; tenant billing behind a Core billing contract; only aggregated metrics and audited impersonation cross tenants; extension points for self-service signup | accepted |
+| [0008](adr/0008-central-and-per-tenant-databases.md) | One central database (control plane) plus one database per tenant from day one; per-tenant pools resolved through the registry; per-tenant roles; two migration sets with a resumable tenant rollout; provisioning as a durable workflow; sharding by registry | accepted |

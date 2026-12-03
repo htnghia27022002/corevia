@@ -2,25 +2,25 @@
 
 - Status: draft (living document, owned by the tech-architect)
 - Date: 2026-12-03
-- Based on: ADR-0004 (tenancy), ADR-0005 (modules), ADR-0006 (deployment), ADR-0007 (control plane and house tenant, accepted)
+- Based on: ADR-0004 (tenancy: resolution and context propagation), ADR-0005 (modules), ADR-0006 (deployment), ADR-0007 (control plane and house tenant, accepted), ADR-0008 (central database and one database per tenant, accepted)
 - Related: `roles-and-permissions.md`, `state-machines.md`, `docs/product/feature-catalog.md`
 
-This document fixes **who owns what**: which module owns each entity, which table prefix it uses, whether it is tenant-scoped, and how modules refer to each other. Feature architecture documents refine the columns. They must not move an entity to another owner without changing this document first.
+This document fixes **who owns what**: which module owns each entity, which table prefix it uses, which database it lives in (central or tenant, ADR-0008), and how modules refer to each other. Feature architecture documents refine the columns. They must not move an entity to another owner without changing this document first.
 
 ## 1. Conventions
 
 | Mark | Meaning |
 |---|---|
-| **T** | Tenant-scoped. The table has `tenant_id bigint not null`, an index that starts with `tenant_id`, unique constraints that include `tenant_id`, and `tenancy.EnableRLS` (ADR-0004). |
-| **P** | Platform-level. The table is on the schema-guard allow-list, with the reason in its migration. It has no RLS. |
+| **T** | Tenant database. The table exists in every tenant database, is created by the tenant migration set, and has **no `tenant_id` column**. Unique constraints and indexes are per database, for example `unique (sku)` (ADR-0008 §1, §3.5). |
+| **P** | Central database (platform-level). The table is created by the central migration set and is on the central allow-list, with the reason in its migration. It carries `tenant_id` where it describes a tenant. |
 | **→ X (ID)** | A reference by ID to an entity owned by another module. There is no foreign key (ADR-0005 §5). The value is checked through X's `contract` package when it is written, and kept in sync through X's events. |
-| **FK** | A real foreign key. It is allowed only inside a module, or to `core_*` tables and `users`. |
+| **FK** | A real foreign key. It is allowed only inside one database: inside a module, or from a module to tenant-database `core_*` tables and the tenant database's `users` (end users). A reference from a tenant table to central data (a staff user, a plan, an impersonation grant) is a plain ID without a foreign key. |
 | *(A-n)* | An assumption, listed in §10. |
 
 - Money is `bigint` in minor units, next to a `currency char(3)` column wherever an amount can be stored (D10, Q1: one currency per tenant).
 - Percentages and pass marks are integers in basis points (`pass_mark_bp = 7000` means 70 %).
 - Every status column is a `string` checked against a Go enum in the model file. The transitions are in `state-machines.md`.
-- Event names are written `<module>.<Event>`. The type lives in `modules/<module>/events` (or in Core's `events/` for Core). Every event carries `TenantID` and IDs, never models (ADR-0005 §5).
+- Event names are written `<module>.<Event>`. The type lives in `modules/<module>/events` (or in Core's `events/` for Core). Every event carries `TenantID` and IDs, never models (ADR-0005 §5). Record IDs repeat across tenant databases, so an ID is meaningful only with its `TenantID` (ADR-0008 §4).
 - Release tags (MVP, R2, R3+) follow the catalogue. An entity tagged R2 is not built in the MVP, but its place is fixed now.
 
 ## 2. Context map
@@ -32,7 +32,7 @@ This document fixes **who owns what**: which module owns each entity, which tabl
                        usage · impersonation · billing
                                   │ platform tables (P)
 ┌─────────────────────────────────▼────────────────────────────────────────────────────────┐
-│ PLATFORM CORE  (root packages, core_* tables + users)                                     │
+│ PLATFORM CORE  (root packages; central core_* + staff users, tenant-DB core_* + end users) │
 │  Tenancy: tenants, domains, plans, entitlements ·  Identity: users, memberships, invites  │
 │  Contact/Party · activity timeline · notifications · files · settings · audit             │
 │  API keys · webhooks · usage meters                                                       │
@@ -87,8 +87,11 @@ Reverse directions use events only. Because `learning → assessment` is an edge
 
 | Entity (table) | T/P | Key fields | Relationships | Release, catalogue |
 |---|---|---|---|---|
-| Tenant (`core_tenants`) | P | `id`, `slug` (unique, used for the subdomain and `/t/{tenant}`), `name`, `status` (`pending_verification`, `pending_approval`, `pending_payment`, `provisioning`, `trial`, `active`, `past_due`, `suspended`, `cancelled`, `purged`; ADR-0007 §5.2), `status_reason`, `provisioning_key` (unique, the `ProvisionTenant` idempotency key), `trial_ends_at`, `grace_ends_at`, `purge_after`, `plan_id`, `isolation` (`pool`/`silo`), `connection` (nullable), `is_house` (bool, ADR-0007), `billing_mode` (`manual`/`provider`), `impersonation_policy`, `created_at` | FK `core_plans`. Has many domains, entitlements, memberships | MVP: COR-01, COR-05. Lifecycle fields: COR-08 (R2). The columns and the full enum are added in the MVP, but the MVP only sets `provisioning`, `active` and `suspended` |
+| Tenant (`core_tenants`) | P | `id`, `slug` (unique, used for the subdomain and `/t/{tenant}`), `name`, `status` (`pending_verification`, `pending_approval`, `pending_payment`, `provisioning`, `trial`, `active`, `past_due`, `suspended`, `cancelled`, `purged`; ADR-0007 §5.2), `status_reason`, `provisioning_key` (unique, the `ProvisionTenant` idempotency key), `provisioning_step` (`creating_database`, `migrating`, `seeding`, `failed`, null; ADR-0008 §6.1), `rollout_cohort` (`canary`/`rest`, ADR-0008 §5.2), `trial_ends_at`, `grace_ends_at`, `purge_after`, `plan_id`, `is_house` (bool, ADR-0007), `billing_mode` (`manual`/`provider`), `impersonation_policy`, `created_at` | FK `core_plans`. Has one tenant database row. Has many domains, entitlements, memberships | MVP: COR-01, COR-05. Lifecycle fields: COR-08 (R2). The columns and the full enum are added in the MVP, but the MVP only sets `provisioning`, `active` and `suspended` |
 | Tenant status history (`core_tenant_status_history`) | P | `tenant_id`, `from`, `to`, `reason`, `actor` (`operator:<id>`, `system`, `billing`), `occurred_at` | FK `core_tenants` | R2, COR-08 |
+| Tenant database (`core_tenant_databases`) | P | `tenant_id` (unique), `cluster_id`, `database` (`t_<tenant id>`), `role` (`t_<tenant id>_app`), `secret_ref` (`derived:v<n>` or `sm:<path>`; never a password), `status` (`creating`, `ready`, `restoring`, `dropping`, `dropped`), `schema_version`, `schema_status` (`current`, `behind`, `failed`), `schema_error`, `migrated_at` | FK `core_tenants`, `core_db_clusters`. Where the tenant's data lives (ADR-0008 §2.1) | MVP: COR-01 (F-001), COR-05 |
+| Database cluster (`core_db_clusters`) | P | `name` (unique), `host`, `port`, `pooler_host`, `pooler_port`, `read_hosts`, `region`, `accepting_new`, `max_databases`, `dedicated_tenant_id` (nullable), `admin_secret_ref` | Has many tenant databases. Sharding by registry (ADR-0008 §7.3) | MVP: one cluster. Dedicated placement: COR-23 |
+| Tenant migration run (`core_tenant_migration_runs`) | P | `tenant_id`, `release`, `from_version`, `to_version`, `status` (`running`, `succeeded`, `failed`), `error`, `started_at`, `finished_at` | FK `core_tenants`. Written by `tenants:migrate` (ADR-0008 §5.2) | MVP: COR-27 (F-001 US-24) |
 | Tenant domain (`core_tenant_domains`) | P | `host` (unique, lowercase), `tenant_id`, `kind` (`subdomain`/`custom`), `is_primary`, `verified_at`, `tls_status` | FK `core_tenants`. One primary per tenant (partial unique index) | MVP subdomain (COR-02). Custom: COR-07 (R2) |
 | Plan (`core_plans`) | P | `code` (unique), `name`, `is_internal` (the house plan), `limits jsonb` (default quota values). Public-facing fields from the MVP (ADR-0007 §5.3): `is_public`, `display_name`, `description`, `price_minor`, `currency`, `billing_period`, `trial_days` and `sort_order`. The price fields are nullable while billing is manual. | Has many plan entitlements | MVP: COR-04 (prices unused, D14). Read by the public pricing page in SS (SIGN-01) |
 | Plan entitlement (`core_plan_modules`) | P | `plan_id`, `module` (`commerce`, `commerce.warehouse`, `commerce.shipping`, `cms`, `learning`, `assessment`, later `crm`, `tms`, `ticketing`) | unique (`plan_id`, `module`) | MVP: COR-04 |
@@ -101,32 +104,35 @@ Reverse directions use events only. Because `learning → assessment` is an edge
 | Subscription (`core_subscriptions`) | P | `tenant_id`, `plan_id`, `status`, `current_period_end`, `provider`, `provider_ref` | unique (`provider`, `provider_ref`) | R2: COR-10 |
 | Billing event (`core_billing_events`) | P | `provider`, `provider_event_id`, `type` (normalised: `SubscriptionActivated`, `InvoicePaid`, `PaymentFailed`, `SubscriptionCancelled`), `tenant_id`, `payload jsonb`, `processed_at` | unique (`provider`, `provider_event_id`) for idempotency | R2: COR-11 |
 
-Why these are platform-level: they are read **before** a tenant context exists (host resolution, membership check, entitlement middleware), they are written by the control plane, and they hold no tenant-customer data. ADR-0004 §1 already lists the registry tables.
+Why these are in the central database: they are read **before** a tenant context exists (host resolution, membership check, entitlement middleware), they are written by the control plane, and they hold no tenant-customer data (ADR-0008 §1.1). Tenant code reaches them only through Core contracts (ADR-0008 §3.4).
 
 **Entitlement keys** are strings, `module` or `module.sub`. A sub-entitlement implies its module. `RequireModule{Module: "commerce.shipping"}` answers `404` when the tenant has `commerce` without `commerce.shipping`.
 
-### 3.2 Identity: users, memberships and operators (D17 proposal, **Q33 open**)
+### 3.2 Identity: users, memberships and operators (D17, Q33)
 
-The framework allows one `auth.Session` middleware for one user type (`authentication.md#the-session-middleware`). The proposal D17 is therefore one `users` table with three kinds of identity.
+The framework allows one `auth.Session` middleware for one user type (`authentication.md#the-session-middleware`). D17 therefore keeps one `User` model with three kinds of identity, stored in **two places** (ADR-0008 §3.3): operators and staff in the central database, end users in their tenant's database. Both tables are named `users` and map to the same model; the database bound to the context decides which one a query reads.
 
 | Entity (table) | T/P | Key fields | Relationships | Release |
 |---|---|---|---|---|
-| User (`users`, framework-named, owned by Core) | P (see A-2) | `id`, `kind` (`operator`, `staff`, `end_user`), `tenant_id` (null for `operator` and `staff`, required for `end_user`), `contact_id` (end users only, FK `core_contacts`), `name`, `email`, `password` (`json:"-"`), `remember_token` (`json:"-"`), `platform_role` (operators only), `two_factor_secret` and `two_factor_recovery_codes` (`crypt.Encrypted`, `json:"-"`), `email_verified_at`, `deactivated_at` | Unique indexes: `unique (email) where kind = 'operator'`, `unique (email) where kind = 'staff'`, `unique (tenant_id, email) where kind = 'end_user'` | MVP |
-| Membership (`core_memberships`) | T | `tenant_id`, `user_id` (a `staff` user), `role` (MVP: `owner` or `admin`; R2: the roles in `roles-and-permissions.md`), `status` (`invited`, `active`, `deactivated`), `invited_by`, `joined_at` | unique (`tenant_id`, `user_id`). One `owner` per tenant (partial unique index) | MVP: ADM-01. Roles: PLT-07 (R2) |
-| Invitation (`core_invitations`) | T | `tenant_id`, `email`, `kind` (`staff`, `end_user`), `role` (staff), `token_hash` (unique), `expires_at`, `accepted_at` | The accept URL contains the tenant (`/t/{tenant}/invitations/{token}`), so the lookup runs in the tenant context (A-3) | MVP: COR-05 (first admin), LRN-07a (learner) |
+| Operator or staff user (`users` in the central database, framework-named, owned by Core) | P | `id`, `kind` (`operator`, `staff`), `name`, `email`, `password` (`json:"-"`), `remember_token` (`json:"-"`), `platform_role` (operators only), `two_factor_secret` and `two_factor_recovery_codes` (`crypt.Encrypted`, `json:"-"`), `email_verified_at`, `deactivated_at` | Unique indexes: `unique (email) where kind = 'operator'`, `unique (email) where kind = 'staff'` | MVP |
+| End user (`users` in each tenant database) | T | `id`, `kind` (always `end_user`), `contact_id` (FK `core_contacts`), `name`, `email`, `password` (`json:"-"`), `remember_token` (`json:"-"`), `email_verified_at`, `deactivated_at` | `unique (email)`: one account per email per tenant (D17, Q33(a)) | MVP |
+| Membership (`core_memberships`) | P | `tenant_id`, `user_id` (a central `staff` user), `role` (MVP: `owner` or `admin`; R2: the roles in `roles-and-permissions.md`), `status` (`invited`, `active`, `deactivated`), `invited_by`, `joined_at` | unique (`tenant_id`, `user_id`). One `owner` per tenant (partial unique index). Checked by `tenancy.Scope` before the tenant database is bound | MVP: ADM-01. Roles: PLT-07 (R2) |
+| Staff invitation (`core_invitations`) | P | `tenant_id`, `email`, `role`, `token_hash` (unique), `expires_at`, `accepted_at` | The accept URL contains the tenant (`/t/{tenant}/invitations/{token}`) (A-3). Accepting creates a membership | MVP: COR-05 (first admin) |
+| End-user invitation (`core_end_user_invitations`) | T | `email`, `contact_id`, `token_hash` (unique), `expires_at`, `accepted_at` | Read on the tenant's storefront host, inside its database (A-3) | MVP: LRN-07a (learner) |
 
 Rules:
 - **Operators** (`kind = 'operator'`) sign in only on `admin.`. They have no memberships, and they enter a tenant only through impersonation (ADR-0007 §4).
-- **Staff** (`kind = 'staff'`) are platform-level identities. They reach a tenant only through an `active` membership. One staff login can serve several tenants (Q33(b)).
-- **End users** (`kind = 'end_user'`) belong to one tenant. The same email in two tenants means two accounts (Q33(a)). A staff member who is also a customer of the same tenant has two logins (Q33(c)).
+- **Staff** (`kind = 'staff'`) are central identities. They reach a tenant only through an `active` membership. One staff login can serve several tenants (Q33(b)).
+- **End users** belong to one tenant and exist only in its database. The same email in two tenants means two accounts in two databases (Q33(a)). A staff member who is also a customer of the same tenant has two logins (Q33(c)).
 - Staff users are **not** Contacts (glossary). End users always are: `users.contact_id` is set when the account is created (COR-06, CUS-01).
-- The custom `Users` provider (`authentication.md#finding-users-yourself`) restricts `FindForLogin` to the kind (and, for end users, the tenant) of the surface, and `Find` excludes deactivated users. A route middleware checks the loaded user's `kind` and `tenant_id` against the resolved surface and tenant again, because route middleware run after `auth.Session` (`middleware.md#ordering`, ADR-0007 C5).
+- Tenant tables that name a staff user (`author_user_id`, `actor_user_id`, `granted_by`, …) store the central user ID without a foreign key, and read names through a Core contract. They never query the tenant database's `users` for staff.
+- The custom `Users` provider (`authentication.md#finding-users-yourself`) restricts `FindForLogin` to the kind of the surface, and `Find` excludes deactivated users. On storefront hosts the tenant database is bound before `auth.Session` runs (ADR-0008 §2.3, verification B1), so the provider reads that tenant's end users. A route middleware checks the session's `realm` marker (`central` or `tenant:<id>`) against the resolved surface and tenant, because user IDs repeat across databases (ADR-0008 §3.3).
 
 ### 3.3 Contact / Party
 
 | Entity (table) | T/P | Key fields | Relationships | Release |
 |---|---|---|---|---|
-| Contact (`core_contacts`) | T | `kind` (`person`; `organisation` from CRM-02), `display_name`, `email` (normalised, nullable), `phone` (nullable), `locale`, `merged_into_id` (COR-17), `external_refs jsonb` (for example `platform_tenant_id` in the house tenant, ADR-0007), `created_by_module` | unique (`tenant_id`, `email`) where `email is not null and merged_into_id is null` (COR-06 matches by email within the tenant) | MVP: COR-06 |
+| Contact (`core_contacts`) | T | `kind` (`person`; `organisation` from CRM-02), `display_name`, `email` (normalised, nullable), `phone` (nullable), `locale`, `merged_into_id` (COR-17), `external_refs jsonb` (for example `platform_tenant_id` in the house tenant, ADR-0007), `created_by_module` | unique (`email`) where `email is not null and merged_into_id is null` (COR-06 matches by email within the tenant) | MVP: COR-06 |
 | Contact address (`core_contact_addresses`) | T | `contact_id`, `label`, `recipient`, `phone`, `line1`, `ward`, `province`, `country`, `is_default` | FK `core_contacts` | R2: CUS-02. The MVP keeps the address only as a snapshot on the order (Q14) |
 | Contact relationship (`core_contact_relationships`) | T | `person_id`, `organisation_id`, `role` | FK `core_contacts` twice | R3+: CRM-02, CUS-06 |
 | Consent (`core_contact_consents`) | T | `contact_id`, `purpose` (`marketing`, `terms`), `granted`, `source`, `recorded_at` | Append-only | R2/R3+: ADM-10, CUS-11 |
@@ -142,9 +148,9 @@ Modules keep only **role data** keyed by `contact_id`, never a copy of name, ema
 
 | Entity (table) | T/P | Key fields | Written by | Release |
 |---|---|---|---|---|
-| Activity (`core_activities`) | T | `contact_id`, `module`, `type` (`commerce.order_placed`, `learning.enrolled`…), `subject_type`, `subject_id`, `summary`, `data jsonb`, `occurred_at`, `dedupe_key` | Module listeners through the Core contract `RecordActivity`. Idempotent through unique (`tenant_id`, `dedupe_key`) | R2: COR-18 |
+| Activity (`core_activities`) | T | `contact_id`, `module`, `type` (`commerce.order_placed`, `learning.enrolled`…), `subject_type`, `subject_id`, `summary`, `data jsonb`, `occurred_at`, `dedupe_key` | Module listeners through the Core contract `RecordActivity`. Idempotent through unique (`dedupe_key`) | R2: COR-18 |
 | Notification template (`core_notification_templates`) | T | `event_key`, `channel`, `locale`, `subject`, `body` | Tenant admins. Defaults ship in code | R2/R3+: COR-19, ADM-07 |
-| Notification delivery (`core_notification_deliveries`) | T | `contact_id` or `user_id`, `event_key`, `channel`, `status`, `provider_ref`, `dedupe_key`, `sent_at` | The Core notification service. Unique (`tenant_id`, `dedupe_key`) makes "exactly one email per paid order" (ADM-04) enforceable | MVP (a minimal version, for ADM-04), COR-19 (R2) |
+| Notification delivery (`core_notification_deliveries`) | T | `contact_id` or `user_id`, `event_key`, `channel`, `status`, `provider_ref`, `dedupe_key`, `sent_at` | The Core notification service. Unique (`dedupe_key`) makes "exactly one email per paid order" (ADM-04) enforceable | MVP (a minimal version, for ADM-04), COR-19 (R2) |
 | Notification preference (`core_notification_preferences`) | T | `contact_id`, `event_key`, `channel`, `enabled` | End users | R2: COR-19 |
 | File (`core_files`) | T | `disk`, `path` (`tenants/{id}/...`), `owner_module`, `visibility` (`public`/`private`), `mime`, `size_bytes`, `checksum` | Modules through the Core contract `StoreFile` | MVP (CAT-03, LRN-02) |
 | Tenant settings (`core_tenant_settings`) | T | One row per tenant: `business_name`, `legal_info jsonb`, `currency`, `default_locale`, `enabled_locales`, `timezone`, `tax_mode`, `branding jsonb` (logo `file_id`, colours, fonts) | Tenant admins. Defaults at provisioning | MVP: PLT-02, PLT-03, PLT-05 |
@@ -172,10 +178,10 @@ All Commerce tables are **T**.
 
 | Entity (table) | Key fields | Relationships, cross-module refs | Catalogue |
 |---|---|---|---|
-| Product (`commerce_products`) | `type` (`physical`, `course`, `test`, `digital`, `bundle`, `subscription`), `status` (`draft`, `published`, `archived`), `name`, `slug`, `description`, `sku`, `price_minor`, `currency`, `compare_at_minor` (R2), SEO fields (CMS-05), physical fields (`weight_g`, dimensions), `fulfilment_ref` (→ Learning course ID for `course`, → Assessment quiz ID for `test`) | unique (`tenant_id`, `sku`), unique (`tenant_id`, `slug`). `fulfilment_ref` is checked through `learning/contract` or `assessment/contract` when it is saved | CAT-01, PLT-15, PLT-16, LRN-05, ASM-13 |
+| Product (`commerce_products`) | `type` (`physical`, `course`, `test`, `digital`, `bundle`, `subscription`), `status` (`draft`, `published`, `archived`), `name`, `slug`, `description`, `sku`, `price_minor`, `currency`, `compare_at_minor` (R2), SEO fields (CMS-05), physical fields (`weight_g`, dimensions), `fulfilment_ref` (→ Learning course ID for `course`, → Assessment quiz ID for `test`) | unique (`sku`), unique (`slug`). `fulfilment_ref` is checked through `learning/contract` or `assessment/contract` when it is saved | CAT-01, PLT-15, PLT-16, LRN-05, ASM-13 |
 | Product type rules (code, not a table) | For each type: `needs_shipping`, `needs_stock`, `needs_account`, `max_quantity` (1 for course and test), the fulfilment step, and the required entitlement (`course` needs `learning`; `test` needs `assessment`) | The allowed types for a tenant are the types whose entitlements the tenant has (PLT-15) | PLT-15 |
-| Category (`commerce_categories`) | `parent_id`, `name`, `slug`, `position` | FK self. unique (`tenant_id`, `slug`) | CAT-02 |
-| Product category (`commerce_product_categories`) | `product_id`, `category_id`, `position` | Pivot with `tenant_id` | CAT-02 |
+| Category (`commerce_categories`) | `parent_id`, `name`, `slug`, `position` | FK self. unique (`slug`) | CAT-02 |
+| Product category (`commerce_product_categories`) | `product_id`, `category_id`, `position` | Pivot | CAT-02 |
 | Product image (`commerce_product_images`) | `product_id`, `file_id` (FK `core_files`), `alt`, `position`, `is_main` | | CAT-03 |
 | Variant (`commerce_variants`) | `product_id`, `sku`, `options jsonb`, `price_minor` | R2. In the MVP, a simple product is its own SKU (D4) | CAT-04 |
 | Review (`commerce_reviews`) | `product_id`, `contact_id` (→ Core), `rating`, `body`, `status` | R2. Verified buyers come from orders. Verified learners are checked through `learning/contract` | CAT-11 |
@@ -184,10 +190,10 @@ All Commerce tables are **T**.
 
 | Entity (table) | Key fields | Relationships, cross-module refs | Catalogue |
 |---|---|---|---|
-| Customer (`commerce_customers`) | `contact_id` (FK `core_contacts`), `first_order_at`, `orders_count`, `total_spent_minor` | Role data only. unique (`tenant_id`, `contact_id`) | CUS-01, COR-06 |
-| Cart (`commerce_carts`) | `user_id` (nullable for guests), `session_key` (guest), `currency`, `updated_at` | One open cart per user: unique (`tenant_id`, `user_id`) where open | SF-04 |
-| Cart line (`commerce_cart_lines`) | `cart_id`, `product_id`, `quantity` | unique (`tenant_id`, `cart_id`, `product_id`). Courses: quantity 1, and not added when `learning/contract.HasAccess(contact, course)` is true | SF-04 |
-| Order (`commerce_orders`) | `number` (tenant format, PLT-02), `contact_id`, `user_id`, `status`, `payment_status`, `currency`, `subtotal_minor`, `shipping_minor`, `discount_minor`, `tax_minor`, `total_minor`, `shipping_address jsonb` (snapshot), `checkout_key` (idempotency), `placed_at`, `expires_at` (unpaid timeout), `cancelled_reason` | unique (`tenant_id`, `number`), unique (`tenant_id`, `checkout_key`). States: `state-machines.md` §2 | SF-05, ORD-01, ORD-02 |
+| Customer (`commerce_customers`) | `contact_id` (FK `core_contacts`), `first_order_at`, `orders_count`, `total_spent_minor` | Role data only. unique (`contact_id`) | CUS-01, COR-06 |
+| Cart (`commerce_carts`) | `user_id` (nullable for guests), `session_key` (guest), `currency`, `updated_at` | One open cart per user: unique (`user_id`) where open | SF-04 |
+| Cart line (`commerce_cart_lines`) | `cart_id`, `product_id`, `quantity` | unique (`cart_id`, `product_id`). Courses: quantity 1, and not added when `learning/contract.HasAccess(contact, course)` is true | SF-04 |
+| Order (`commerce_orders`) | `number` (tenant format, PLT-02), `contact_id`, `user_id`, `status`, `payment_status`, `currency`, `subtotal_minor`, `shipping_minor`, `discount_minor`, `tax_minor`, `total_minor`, `shipping_address jsonb` (snapshot), `checkout_key` (idempotency), `placed_at`, `expires_at` (unpaid timeout), `cancelled_reason` | unique (`number`), unique (`checkout_key`). States: `state-machines.md` §2 | SF-05, ORD-01, ORD-02 |
 | Order line (`commerce_order_lines`) | `order_id`, `product_id`, `product_type`, `name` and `sku` (snapshot), `unit_price_minor`, `quantity`, `line_total_minor`, `fulfilment_status`, `fulfilment_ref` (→ course or quiz ID, a snapshot of the product's ref), `fulfilled_ref` (→ enrollment ID or attempt-grant ID, set by the listener) | FK `commerce_orders` | SF-05, ORD-02, LRN-05 |
 | Order status history (`commerce_order_events`) | `order_id`, `order_line_id` (nullable), `from`, `to`, `actor`, `reason`, `occurred_at` | Append-only | ORD-02, ORD-04 |
 
@@ -195,19 +201,19 @@ All Commerce tables are **T**.
 
 | Entity (table) | Key fields | Relationships | Catalogue |
 |---|---|---|---|
-| Payment provider config (`commerce_payment_providers`) | `provider`, `mode` (`sandbox`/`live`), `credentials` (`crypt.Encrypted`, never shown again), `enabled_methods` | unique (`tenant_id`, `provider`). The tenant's own merchant account (D20) | PLT-09 |
-| Payment (`commerce_payments`) | `order_id`, `provider`, `method`, `amount_minor`, `currency`, `status`, `provider_ref` (the gateway's transaction ID), `idempotency_key`, `expires_at`, `captured_at` | unique (`tenant_id`, `provider`, `provider_ref`), unique (`tenant_id`, `idempotency_key`). States: `state-machines.md` §3 | PAY-01, PAY-02 |
-| Payment event (`commerce_payment_events`) | `payment_id` (nullable until matched), `provider`, `provider_event_id`, `type`, `payload jsonb`, `signature_valid`, `received_at`, `processed_at` | **unique (`tenant_id`, `provider`, `provider_event_id`)**: the webhook de-duplication key | PAY-02, PAY-07 |
-| Refund (`commerce_refunds`) | `payment_id`, `order_line_id` (nullable), `amount_minor`, `status`, `provider_ref`, `reason`, `idempotency_key` | unique (`tenant_id`, `idempotency_key`) | PAY-06 (R2) |
+| Payment provider config (`commerce_payment_providers`) | `provider`, `mode` (`sandbox`/`live`), `credentials` (`crypt.Encrypted`, never shown again), `enabled_methods` | unique (`provider`). The tenant's own merchant account (D20) | PLT-09 |
+| Payment (`commerce_payments`) | `order_id`, `provider`, `method`, `amount_minor`, `currency`, `status`, `provider_ref` (the gateway's transaction ID), `idempotency_key`, `expires_at`, `captured_at` | unique (`provider`, `provider_ref`), unique (`idempotency_key`). States: `state-machines.md` §3 | PAY-01, PAY-02 |
+| Payment event (`commerce_payment_events`) | `payment_id` (nullable until matched), `provider`, `provider_event_id`, `type`, `payload jsonb`, `signature_valid`, `received_at`, `processed_at` | **unique (`provider`, `provider_event_id`)**: the webhook de-duplication key | PAY-02, PAY-07 |
+| Refund (`commerce_refunds`) | `payment_id`, `order_line_id` (nullable), `amount_minor`, `status`, `provider_ref`, `reason`, `idempotency_key` | unique (`idempotency_key`) | PAY-06 (R2) |
 
 ### 4.4 Inventory (sub-entitlement `commerce.warehouse`) and shipping (`commerce.shipping`)
 
 | Entity (table) | Key fields | Relationships | Catalogue |
 |---|---|---|---|
-| Warehouse (`commerce_warehouses`) | `name`, `is_default` | One default per tenant in the MVP (D4) | INV-01, INV-04 |
-| Stock level (`commerce_stock_levels`) | `warehouse_id`, `product_id` (later `variant_id`), `on_hand`, `reserved` | unique (`tenant_id`, `warehouse_id`, `product_id`). `available = on_hand - reserved`. Check constraint: `reserved >= 0`, `on_hand >= reserved` | INV-01 |
+| Warehouse (`commerce_warehouses`) | `name`, `is_default` | One default per tenant database in the MVP (D4) | INV-01, INV-04 |
+| Stock level (`commerce_stock_levels`) | `warehouse_id`, `product_id` (later `variant_id`), `on_hand`, `reserved` | unique (`warehouse_id`, `product_id`). `available = on_hand - reserved`. Check constraint: `reserved >= 0`, `on_hand >= reserved` | INV-01 |
 | Stock movement (`commerce_stock_movements`) | `warehouse_id`, `product_id`, `kind` (`receipt`, `adjustment`, `reservation`, `release`, `sale`, `return`, `transfer`), `quantity` (signed), `on_hand_after`, `reserved_after`, `reference_type`, `reference_id`, `reason`, `actor` | Append-only. Every change to a stock level writes one movement in the same transaction | INV-02 |
-| Stock reservation (`commerce_stock_reservations`) | `order_line_id`, `warehouse_id`, `product_id`, `quantity`, `status` (`active`, `committed`, `released`, `expired`), `expires_at` | unique (`tenant_id`, `order_line_id`). States: `state-machines.md` §4 | INV-03 |
+| Stock reservation (`commerce_stock_reservations`) | `order_line_id`, `warehouse_id`, `product_id`, `quantity`, `status` (`active`, `committed`, `released`, `expired`), `expires_at` | unique (`order_line_id`). States: `state-machines.md` §4 | INV-03 |
 | Shipping settings (in `commerce_settings`) | `flat_fee_minor`, `free_threshold_minor` | | SHP-01 |
 | Shipment (`commerce_shipments`) | `order_id`, `status`, `carrier`, `tracking_number`, `shipped_at`, `delivered_at` | States: `state-machines.md` §5 | ORD-02 (MVP, manual), SHP-04, SHP-05 (R2) |
 | Shipment line (`commerce_shipment_lines`) | `shipment_id`, `order_line_id`, `quantity` | | ORD-13 (R3+). In the MVP, one shipment covers all physical lines |
@@ -236,12 +242,12 @@ All CMS tables are **T**.
 
 | Entity (table) | Key fields | Relationships, cross-module refs | Catalogue |
 |---|---|---|---|
-| Page (`cms_pages`) | `title`, `slug`, `body` (rich text), `status`, `published_at`, SEO fields, `locale` | unique (`tenant_id`, `slug`, `locale`) | CMS-01, CMS-05 |
-| Menu (`cms_menus`) | `location` (`header`, `footer`) | unique (`tenant_id`, `location`) | CMS-03 |
+| Page (`cms_pages`) | `title`, `slug`, `body` (rich text), `status`, `published_at`, SEO fields, `locale` | unique (`slug`, `locale`) | CMS-01, CMS-05 |
+| Menu (`cms_menus`) | `location` (`header`, `footer`) | unique (`location`) | CMS-03 |
 | Menu item (`cms_menu_items`) | `menu_id`, `parent_id`, `label`, `target_type` (`page`, `category`, `product`, `course`, `collection`, `url`), `target_id` (→ Commerce or Learning ID, or a CMS page FK), `url`, `position` | Targets in other modules are resolved through `commerce/contract` and `learning/contract`. A target whose module is not entitled, or whose record is gone, is hidden | CMS-03 |
 | Banner (`cms_banners`) | `image_desktop_file_id`, `image_mobile_file_id` (FK `core_files`), `link`, `starts_at`, `ends_at`, `position` | | CMS-02 (R2) |
 | Post (`cms_posts`), post category | `author_user_id`, `title`, `slug`, `body`, `published_at` | | CMS-09 (R3+) |
-| Redirect (`cms_redirects`) | `from_path`, `to_path`, `code` | unique (`tenant_id`, `from_path`) | CMS-07 (R3+) |
+| Redirect (`cms_redirects`) | `from_path`, `to_path`, `code` | unique (`from_path`) | CMS-07 (R3+) |
 
 A tenant without CMS gets a minimal branded landing and sign-in page from Core (Q37 assumption).
 
@@ -255,16 +261,16 @@ All Learning tables are **T**.
 
 | Entity (table) | Key fields | Relationships, cross-module refs | Catalogue |
 |---|---|---|---|
-| Course (`learning_courses`) | `title`, `slug`, `status` (`draft`, `published`, `archived`), `level`, `estimated_minutes`, `cover_file_id`, `instructor_name`, `instructor_bio` (MVP text; R2: `instructor_user_id`), `access_kind` (`lifetime`; R2: `days`), `access_days` | unique (`tenant_id`, `slug`). A course needs no product (LRN-01) | LRN-01 |
+| Course (`learning_courses`) | `title`, `slug`, `status` (`draft`, `published`, `archived`), `level`, `estimated_minutes`, `cover_file_id`, `instructor_name`, `instructor_bio` (MVP text; R2: `instructor_user_id`), `access_kind` (`lifetime`; R2: `days`), `access_days` | unique (`slug`). A course needs no product (LRN-01) | LRN-01 |
 | Section (`learning_sections`) | `course_id`, `title`, `position` | Shown as "module" in the UI. The table is named `section` so that it is never confused with a platform module *(A-5)* | LRN-01 |
 | Lesson (`learning_lessons`) | `section_id`, `type` (`text`, `file`, `video`, `live`, `quiz`), `title`, `body`, `position`, `is_required`, `is_preview` (R2), `quiz_ref` (→ Assessment quiz ID, for `quiz` lessons), `requires_pass` (ASM-07), `video_asset_id` | `quiz_ref` is checked through `assessment/contract` | LRN-02, LRN-03, ASM-07 |
 | Lesson attachment (`learning_lesson_files`) | `lesson_id`, `file_id` (FK `core_files`, private) | | LRN-02 |
 | Video asset (`learning_video_assets`) | `provider`, `provider_asset_id`, `status`, `duration_s` | Provider chosen in the Learning architecture (Q21, ADR-0006) | LRN-03 |
-| Learner (`learning_learners`) | `contact_id` (FK `core_contacts`), `first_enrolled_at` | Role data only. unique (`tenant_id`, `contact_id`) | LRN-05, LRN-07a |
-| Enrollment (`learning_enrollments`) | `contact_id`, `course_id`, `status` (`active`, `completed`, `revoked`, `expired`), `starts_at`, `expires_at` (null = lifetime, D6), `completed_at`, `progress_bp` | **unique (`tenant_id`, `contact_id`, `course_id`)**: one enrollment per learner and course. States: `state-machines.md` §6 | LRN-05, LRN-06, LRN-07a |
-| Enrollment source (`learning_enrollment_sources`) | `enrollment_id`, `source_type` (`order_line`, `manual`, `bulk`, `seat`), `source_ref`, `granted_by`, `revoked_at`, `revoke_reason` | **unique (`tenant_id`, `source_type`, `source_ref`)**: the idempotency key for grants. A learner who bought a course and was also enrolled by staff has two sources and one enrollment. Revoking one source keeps the enrollment while another source is active | LRN-05, LRN-07a, LRN-07b |
-| Lesson progress (`learning_lesson_progress`) | `enrollment_id`, `lesson_id`, `completed_at`, `last_position_s` (video resume) | unique (`tenant_id`, `enrollment_id`, `lesson_id`) | LRN-06 |
-| Certificate (`learning_certificates`) | `enrollment_id`, `code` (random, public), `issued_at`, `file_id` | unique (`tenant_id`, `code`). Verified on the tenant's domain | LRN-13 (R2) |
+| Learner (`learning_learners`) | `contact_id` (FK `core_contacts`), `first_enrolled_at` | Role data only. unique (`contact_id`) | LRN-05, LRN-07a |
+| Enrollment (`learning_enrollments`) | `contact_id`, `course_id`, `status` (`active`, `completed`, `revoked`, `expired`), `starts_at`, `expires_at` (null = lifetime, D6), `completed_at`, `progress_bp` | **unique (`contact_id`, `course_id`)**: one enrollment per learner and course. States: `state-machines.md` §6 | LRN-05, LRN-06, LRN-07a |
+| Enrollment source (`learning_enrollment_sources`) | `enrollment_id`, `source_type` (`order_line`, `manual`, `bulk`, `seat`), `source_ref`, `granted_by`, `revoked_at`, `revoke_reason` | **unique (`source_type`, `source_ref`)**: the idempotency key for grants. A learner who bought a course and was also enrolled by staff has two sources and one enrollment. Revoking one source keeps the enrollment while another source is active | LRN-05, LRN-07a, LRN-07b |
+| Lesson progress (`learning_lesson_progress`) | `enrollment_id`, `lesson_id`, `completed_at`, `last_position_s` (video resume) | unique (`enrollment_id`, `lesson_id`) | LRN-06 |
+| Certificate (`learning_certificates`) | `enrollment_id`, `code` (random, public), `issued_at`, `file_id` | unique (`code`). Verified on the tenant's domain | LRN-13 (R2) |
 
 The `learning/contract` offers:
 - `GrantEnrollment(ctx, contactID, courseID, source)`, which is idempotent per source;
@@ -294,11 +300,11 @@ All Assessment tables are **T**.
 | Question (`assessment_questions`) | `type` (`single`, `multiple`, `true_false`; R2: `fill_in`, `essay`), `body`, `options jsonb` (each option has an ID, text and an `is_correct` flag), `explanation`, `difficulty`, `category_id`, `version` | **Correctness never leaves the server before submission** (ASM-08): the DTO sent to the player has no `is_correct` | ASM-01 |
 | Question category and tag (`assessment_categories`, `assessment_tags`, `assessment_question_tags`) | `name`, `parent_id` | | ASM-01 |
 | Quiz (`assessment_quizzes`) | `title`, `time_limit_s` (nullable), `attempt_limit` (nullable = unlimited), `pass_mark_bp`, `shuffle_questions`, `shuffle_options`, `show_results` (`never`, `after_submit`, `after_close`), `show_answers`, `status` | | ASM-06 |
-| Quiz question (`assessment_quiz_questions`) | `quiz_id`, `question_id`, `position`, `points` | unique (`tenant_id`, `quiz_id`, `question_id`) | ASM-06 |
-| Attempt grant (`assessment_attempt_grants`) | `contact_id`, `quiz_id`, `attempts_allowed`, `attempts_used`, `valid_until`, `source_type` (`order_line`, `manual`), `source_ref` | unique (`tenant_id`, `source_type`, `source_ref`). Used for standalone paid tests, not for course quizzes | ASM-13 (R2) |
-| Attempt (`assessment_attempts`) | `quiz_id`, `contact_id`, `context_type` (`lesson`, `grant`), `context_ref` (→ Learning lesson ID, or a grant FK), `status`, `started_at`, `deadline_at`, `submitted_at`, `score`, `max_score`, `score_bp`, `passed`, `graded_at`, `graded_by` | **unique (`tenant_id`, `quiz_id`, `contact_id`, `context_type`, `context_ref`) where `status = 'started'`**: one active attempt (ASM-08). States: `state-machines.md` §7 | ASM-08 |
+| Quiz question (`assessment_quiz_questions`) | `quiz_id`, `question_id`, `position`, `points` | unique (`quiz_id`, `question_id`) | ASM-06 |
+| Attempt grant (`assessment_attempt_grants`) | `contact_id`, `quiz_id`, `attempts_allowed`, `attempts_used`, `valid_until`, `source_type` (`order_line`, `manual`), `source_ref` | unique (`source_type`, `source_ref`). Used for standalone paid tests, not for course quizzes | ASM-13 (R2) |
+| Attempt (`assessment_attempts`) | `quiz_id`, `contact_id`, `context_type` (`lesson`, `grant`), `context_ref` (→ Learning lesson ID, or a grant FK), `status`, `started_at`, `deadline_at`, `submitted_at`, `score`, `max_score`, `score_bp`, `passed`, `graded_at`, `graded_by` | **unique (`quiz_id`, `contact_id`, `context_type`, `context_ref`) where `status = 'started'`**: one active attempt (ASM-08). States: `state-machines.md` §7 | ASM-08 |
 | Attempt question (`assessment_attempt_questions`) | `attempt_id`, `question_id`, `question_version`, `position`, `option_order jsonb`, `points` | A snapshot of what this attempt showed, so that later edits to the bank do not change a past attempt | ASM-08 |
-| Attempt answer (`assessment_attempt_answers`) | `attempt_id`, `attempt_question_id`, `response jsonb`, `saved_at`, `is_correct`, `points_awarded`, `feedback` (R2) | unique (`tenant_id`, `attempt_question_id`). Autosave is an upsert (`queries.md#upserts`) | ASM-08, ASM-10 |
+| Attempt answer (`assessment_attempt_answers`) | `attempt_id`, `attempt_question_id`, `response jsonb`, `saved_at`, `is_correct`, `points_awarded`, `feedback` (R2) | unique (`attempt_question_id`). Autosave is an upsert (`queries.md#upserts`) | ASM-08, ASM-10 |
 
 The `assessment/contract` offers:
 - `StartAttempt(ctx, quizID, contactID, context)`. The caller has already checked access: Learning checks the enrollment, and a grant is checked inside Assessment;
@@ -354,11 +360,11 @@ Every consumer is a **queued listener** on its own module's queue, unless stated
 | # | Assumption or open point | Owner, resolution |
 |---|---|---|
 | A-1 | A minimal platform audit (`core_platform_audit`) ships with COR-03 in the MVP. The tenant audit log (ADM-03) is R2, but operator actions on a tenant are recorded from the MVP in the platform audit | Tech lead, COR-03 design |
-| A-2 | **`users` cannot have a plain RLS policy.** It mixes platform-level identities (operators, staff) with tenant-owned end users, and `auth.Session` loads the user in the `web` group, before the route middleware that opens `tenancy.Run` (`middleware.md#ordering`). Proposal: keep `users` on the allow-list, and protect end users by (1) the surface-aware provider, (2) host-only session cookies, and (3) the post-load check of `tenant_id` against the resolved tenant. Alternative to verify: a permissive policy `tenant_id is null or tenant_id = current tenant`, with tenant resolution moved into a global middleware that runs before the session | Tech lead, COR-01 and CUS-01 design. **Depends on Q33** |
+| A-2 | **Resolved by ADR-0008.** The `users` RLS exception is gone: operators and staff are in the central `users` table, and end users are in each tenant database's `users` table. End users are protected like any tenant data (their own database and database role), plus host-only cookies, the surface-aware provider and the session `realm` check (§3.2). Remaining risk: the tenant database must be bound before `auth.Session` loads the user on storefront hosts (ADR-0008 B1) | Tech lead, COR-01 (F-001) and CUS-01 design |
 | A-3 | Invitations are tenant-scoped, and their accept URL includes the tenant | COR-05, LRN-07a design |
 | A-4 | A tenant with Commerce but without `commerce.warehouse` cannot sell physical products. A product type that needs stock needs Warehouse, and one that needs shipping needs Shipping | Product manager, PLT-15 and Q37 |
 | A-5 | Course "modules" are stored as `learning_sections` to avoid a clash with platform modules. UI copy still says "module" | Business analyst, LRN-01 |
-| A-6 | Usage meters (`core_tenant_usage`) are approximate for GMV until the R2 metering feature defines exact recount jobs. Quotas that block actions (COR-09) recount from the module's own data inside `tenancy.Run`, and do not trust the meter alone | COR-09 design |
+| A-6 | Usage meters (`core_tenant_usage`) are approximate for GMV until the R2 metering feature defines exact recount jobs. Quotas that block actions (COR-09) recount from the module's own data inside `tenancy.Run` (in the tenant database), and do not trust the meter alone | COR-09 design |
 | A-7 | The reconciliation sweep is enough for the MVP volumes (Q20: under 100 orders a day per tenant) | Revisit at R2 load tests |
 | A-8 | Q33 is **open**. If the product owner rejects D17 (for example a single customer login across tenants), §3.2 changes. Everything else in this document is independent of Q33 | Product owner |
 | A-9 | Addresses are a free-text snapshot on the order in the MVP (Q14). The structured address book (CUS-02) is Core data on the Contact in R2 | Business analyst, SF-05 |

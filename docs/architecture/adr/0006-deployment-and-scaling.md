@@ -3,7 +3,8 @@
 - Status: accepted
 - Date: 2026-12-03
 - Deciders: product owner (decisions approved 2026-12-03), tech lead
-- Related: ADR-0001 (stack), ADR-0004 (tenancy), ADR-0005 (modules)
+- Related: ADR-0001 (stack), ADR-0004 (tenancy), ADR-0005 (modules), ADR-0008 (central database and one database per tenant)
+- Amended by ADR-0008 (2026-12-03): the database is one central database plus one database per tenant, spread over one or more Postgres clusters. The migrate step, the connection budget, the pooler, backups, secrets and environments change accordingly. The affected sections say so inline. Mentions of silo databases below are superseded.
 
 ## Context
 
@@ -31,7 +32,7 @@ The application compiles to **one binary** (`deployment.md#building-for-producti
 | `worker-broadcasts` | `./app queue:work --queue=broadcasts` | — | Queue depth | `BROADCAST_QUEUE=broadcasts` (`broadcasting.md#configuration`) |
 | `scheduler` | `./app schedule:run` every minute | — | Not scaled: a single runner | Every task uses `OnOneRunner` (`scheduling.md#running-on-one-runner`), with a shared cache store |
 | `reverb` | Managed Reverb (Phase 1), see §6 | WebSocket clients | Connections | `reverb:start` is local only (`websockets.md#production`) |
-| migrate (a step, not a role) | `./app migrate --force` plus one run per silo connection | — | — | Runs once per deploy (`deployment.md#running-migrations`) |
+| migrate (a step, not a role) | `./app migrate --force` (central), then `./app tenants:migrate --cohort=canary --force` and `./app tenants:migrate --cohort=rest --force` (ADR-0008 §5.4) | — | — | Runs once per deploy (`deployment.md#running-migrations`) |
 
 Facts from the docs:
 - `queue:work` takes a connection and `--queue` with queues in priority order, plus `--concurrency`, `--max-jobs` and `--max-time` (`queues.md#worker-options`). That is all a module worker needs.
@@ -55,12 +56,12 @@ devices ──HTTPS──▶ ingest.<domain> ──▶ [api role, deployment "ap
                                                   │
                                                   ▼
                                [worker-tms, 1..50 replicas, --queue=tms-high,tms --concurrency=16]
-                                          batch-inserts tms_positions (tenant_id-partitioned)
+                                          batch-inserts tms_positions (in each tenant's database)
 ```
 
 - `api-ingest` is the same binary with `APP_ROLE=api`, deployed separately and placed behind its own hostname, so its autoscaler sees only ingestion traffic.
 - `worker-tms` scales on the depth of `tms-high`. No other role changes.
-- If `tms_positions` outgrows the primary, the next step is partitioning by `tenant_id` or time. After that comes extraction (ADR-0005 §9).
+- If `tms_positions` outgrows a tenant database, the next steps are partitioning by time inside that database and placing the tenant on a dedicated cluster (ADR-0008 §7.3). After that comes extraction (ADR-0005 §9).
 
 The same pattern applies to Assessment exam windows: `worker-assessment` and `web-storefront` scale up, and the other roles stay as they are.
 
@@ -68,8 +69,8 @@ The same pattern applies to Assessment exam windows: `worker-assessment` and `we
 
 | Concern | Choice | Grounding |
 |---|---|---|
-| Database | Managed PostgreSQL (primary + read replicas through `DB_READ_HOSTS`, `DB_STICKY=true`, `DB_WRITE_URL` for a failover writer endpoint) | `database.md#read-and-write-connections` |
-| Pooling | PgBouncer (or the provider's pooler) in **transaction mode** in front of the primary | ADR-0004 requires `set_config(..., true)` only. V5 there covers prepared statements. |
+| Database | Managed PostgreSQL. **Central database**: the default connection (`DATABASE_URL`, read replicas through `DB_READ_HOSTS`, `DB_STICKY=true`, `DB_WRITE_URL`). **Tenant databases**: one per tenant, on one or more tenant clusters listed in `core_db_clusters`, opened at runtime with `db.Open` (ADR-0008 §2, §7.3). Tenant clusters may need a provider other than Cloud (ADR-0008 B8). | `database.md#read-and-write-connections`, `database.md#opening-databases-at-runtime` |
+| Pooling | PgBouncer (or the provider's pooler) in **transaction mode** in front of every cluster. **Required** for tenant clusters (ADR-0008 §7.2), with `auth_query` for per-tenant roles, `min_pool_size = 0` and a small `default_pool_size`. | The application uses no session state. ADR-0004 V5 still covers prepared statements. |
 | Cache, sessions, locks | Redis or Valkey: `CACHE_STORE=redis`, `SESSION_DRIVER=redis` | `cache.md#the-redis-store`, `session.md`. Managed Valkey on Cloud. |
 | Queues | Phase 1: `QUEUE_CONNECTION=cloud` (managed, SQS-backed). Phase 2: `redis` (or `sqs`). | `queues.md#laravel-cloud`, `queues.md#drivers` |
 | Files | S3-compatible object storage (Cloud Object Storage or an `s3` disk), private bucket plus a public bucket behind a CDN (`AWS_URL` = CDN domain), keys under `tenants/{id}/...` | `filesystem.md`, `deployment.md#what-goes-on-the-server` |
@@ -78,14 +79,16 @@ The same pattern applies to Assessment exam windows: `worker-assessment` and `we
 | Logs | JSON to stderr, with `tenant` and request ID on every line | `logging.md`, `context.md#adding-to-the-context` |
 | Metrics | Phase 1: Cloud metrics. Phase 2: Prometheus. Queue depth from `queue.From(ctx).Sizes(...)`. | `queues.md#counting-jobs`. The framework documents no metrics exporter (D4). |
 
-**Connection budget.**
-- Each process keeps up to `DB_MAX_CONNECTIONS` pooled connections (default 10) on the default connection, and `MaxConnections` on each named connection (`database.md#defining-more-connections`).
-- Because every tenant request holds a connection for its whole length (ADR-0004), the budget is computed and checked in review for every scaling change:
+**Connection budget** (rewritten by ADR-0008 §7.1).
+- Each process keeps up to `DB_MAX_CONNECTIONS` pooled connections (default 10) on the default (central) connection, `MaxConnections` on each named connection such as `central` (`database.md#defining-more-connections`), and up to `TENANT_POOLS_MAX` tenant pools of `TENANT_DB_MAX_CONNECTIONS` each (default 100 pools of 3), evicted when idle (ADR-0008 §2.2).
+- When the request transaction is on (AC-3.7, ADR-0008 B6), every tenant request holds one tenant connection for its whole length. The budget is computed and checked in review for every scaling change:
 
 ```
-Σ over roles ( max_replicas(role) × (DB_MAX_CONNECTIONS(role) + Σ named MaxConnections) )
-   ≤ PgBouncer max_client_conn
-PgBouncer default_pool_size × databases ≤ 0.8 × Postgres max_connections
+per process  = DB_MAX_CONNECTIONS + MaxConnections(central)
+             + min(TENANT_POOLS_MAX, active tenants) × TENANT_DB_MAX_CONNECTIONS
+Σ over roles ( max_replicas(role) × per process(role) )  ≤ PgBouncer max_client_conn   (per cluster)
+pool_size(central) + Σ active tenant databases on the cluster × default_pool_size
+                                                          ≤ 0.8 × Postgres max_connections (per cluster)
 ```
 
 Starting proposal (to tune with load tests):
@@ -97,7 +100,7 @@ Starting proposal (to tune with load tests):
 | `api` | 10 | 15 |
 | each `worker-<module>` | 10 | concurrency + 2 |
 
-That is about 900 client connections into PgBouncer, multiplexed onto about 100 to 150 server connections.
+For the central database that is about 900 client connections into PgBouncer, multiplexed onto about 100 to 150 server connections. For a tenant cluster at the F-001 target (200 tenant databases, 50 active, `default_pool_size = 2`), the server side is about 50 × 2 + 40 = 140 connections; the client side is bounded by `TENANT_POOLS_MAX` and idle eviction (worked example in ADR-0008 §7.1).
 
 ### 4. Phase 1: Laravel Cloud. Phase 2: Kubernetes.
 
@@ -111,7 +114,7 @@ That is about 900 client connections into PgBouncer, multiplexed onto about 100 
 
 Settings:
 - Build commands: `npm ci && npm run build`, then `go build -o app .`.
-- Deploy commands: `./app migrate --force`, then one `./app migrate --force --database <silo>` for each `TENANT_SILO_CONNECTIONS` entry. Cloud runs the deploy commands once per deploy.
+- Deploy commands: `./app migrate --force` (central), then `./app tenants:migrate --cohort=canary --force`, then `./app tenants:migrate --cohort=rest --force` (ADR-0008 §5.4). Cloud runs the deploy commands once per deploy. Whether a long tenant rollout fits in a deploy command is ADR-0008 B8; the fallback is a queued fan-out started by the deploy, gated per tenant by `schema_version`.
 - Enable the Scheduler toggle on one cluster. When several instances run it, `OnOneRunner` with a shared `CACHE_STORE` keeps each task to one run.
 
 **Phase 2, Kubernetes.**
@@ -119,7 +122,8 @@ Settings:
 - HPA on CPU and RPS for web and API.
 - **KEDA** for workers. The scaler is either Redis list length or, to avoid depending on undocumented Redis key names, a metrics-API scaler on an internal endpoint that returns `queue.From(ctx).Sizes(...)` per queue (D3).
 - The scheduler is a `Deployment` with one replica that runs `schedule:run` every minute, or a `CronJob`.
-- Migrations run in a pre-deploy `Job`.
+- Migrations run in a pre-deploy `Job`: central first, then the tenant rollout (ADR-0008 §5.4).
+- Per-tenant logical backups run as a `CronJob` (ADR-0008 §6.4).
 - Workers are restarted with `./app queue:restart` on rollout, or by the pod rollout itself (`queues.md#restarting-workers`).
 - `terminationGracePeriodSeconds` is above `SERVER_SHUTDOWN_TIMEOUT` for web pods, and above twice the longest job `Timeout` for workers (`deployment.md#stopping-gracefully`, `queues.md#running-workers-in-production`).
 - Readiness and liveness probes use `/up` (`deployment.md#health-checks`).
@@ -160,9 +164,9 @@ Settings:
              └───────┴────────┴───┬───┴──────────┴────────────┴─────────────────────┘
                                   ▼
                  ┌──────── PgBouncer (transaction mode) ────────┐        ┌─────────────┐
-                 │  Postgres primary ──▶ read replicas          │        │ Redis/Valkey│ cache, sessions,
-                 │  (pool DB: all pooled tenants + registry)    │        │             │ locks, rate limits
-                 │  silo DBs (enterprise tenants)               │        └─────────────┘
+                 │  central cluster: central DB ──▶ replicas    │        │ Redis/Valkey│ cache, sessions,
+                 │  (registry, identities, control plane)       │        │             │ locks, rate limits
+                 │  tenant clusters 1..n: t_<id> per tenant     │        └─────────────┘
                  └──────────────────────────────────────────────┘
         Reverb (managed) ◀── broadcasts ──  browsers (Echo) subscribe t.{tenant}.* channels
         Video provider ◀── uploads/playback; webhooks ──▶ Bare routes on api
@@ -179,10 +183,10 @@ Settings:
 
 | Environment | Where | Data | Notes |
 |---|---|---|---|
-| local | `npm run dev` / `laravel dev` (server, worker, scheduler, Vite) | Seeders with 2 demo tenants (one pool, one "silo" on a second local database) | `reverb:start` locally |
-| CI | GitHub Actions + Postgres service | `RefreshDatabase` test copies, RLS role created (ADR-0004 V2) | `scripts/verify.sh` |
-| preview (per PR) | Cloud preview environments | Fresh database, seeded demo tenants | Wildcard subdomain for tenant hosts (D6) |
-| staging | Cloud (Phase 1) / cluster namespace (Phase 2) | Anonymised or synthetic data, one silo | Same roles as production, at minimum size |
+| local | `npm run dev` / `laravel dev` (server, worker, scheduler, Vite) | Central database plus one local database per demo tenant (2 demo tenants), created by the seed path of F-001 US-21. The local Postgres user needs `CREATEDB`. | `reverb:start` locally |
+| CI | GitHub Actions + Postgres service | `RefreshDatabase` central test copies plus `tenancytest` tenant test databases (ADR-0008 §9.2). A separate job proves per-tenant role refusal. | `scripts/verify.sh` |
+| preview (per PR) | Cloud preview environments | Fresh central database and demo tenant databases | Wildcard subdomain for tenant hosts (D6). Tenant databases need a cluster the preview can create databases on (ADR-0008 B8). |
+| staging | Cloud (Phase 1) / cluster namespace (Phase 2) | Anonymised or synthetic data, at least two tenant clusters | Same roles as production, at minimum size |
 | production | Cloud (Phase 1) / Kubernetes (Phase 2) | Live | Promotion of the artefact that passed staging |
 
 ### 8. Migration strategy
@@ -191,18 +195,20 @@ Settings:
   - **Expand:** add nullable columns or columns with defaults, add new tables, and build indexes with `.Online()` in a `NoTransaction` migration (`schema.md#changing-large-tables`). Deploy code that writes both shapes.
   - **Backfill:** in batches, in a job or a `NoTransaction` migration.
   - **Contract:** drop the old columns in a later release, once no running binary reads them.
-- Laravel holds a lock while migrating, so concurrent runs are safe (`deployment.md#running-migrations`). Silo databases are migrated in the same deploy step. A failure stops the rollout before traffic shifts.
-- `migrate` runs as `app_migrator`, the role with `BYPASSRLS` (ADR-0004).
-- `migrate:status --database <conn>` in a post-deploy check detects silo drift.
+- Laravel holds a lock while migrating, so concurrent runs are safe (`deployment.md#running-migrations`). The tenant runner gets the same per-database advisory lock from `db.Migrator` (ADR-0008 §5.2).
+- Order: central, then the canary tenants, then the rest (ADR-0008 §5.4). A central or canary failure stops the rollout before traffic shifts. A failure for one of the remaining tenants is isolated to that tenant, which answers `503` until it is fixed if the new binary needs the migration (`tenantmigrations.Required`, ADR-0008 §5.3).
+- The central `migrate` runs as `central_migrator`; tenant migrations run as `tenant_migrator` (ADR-0008 §3.2). Neither credential is available to the runtime roles.
+- `tenants:migrate-status` in a post-deploy check detects tenant drift, and `migrate:status` checks the central database.
 
 ### 9. Backups and disaster recovery (proposals to confirm)
 
 | Target | Proposal | Mechanism |
 |---|---|---|
-| RPO, pool database | ≤ 5 minutes | Managed PITR (continuous WAL archiving) |
-| RTO, pool database | ≤ 1 hour | Promote a replica, or PITR restore. `DB_WRITE_URL` points at the writer endpoint. |
-| RPO/RTO, silo | Per contract (default as pool) | A separate backup schedule per silo |
-| Per-tenant restore | ≤ 1 business day | `tenants:export` / `tenants:import` (ADR-0004), from a PITR copy |
+| RPO, central database and each tenant cluster | ≤ 5 minutes | Managed PITR (continuous WAL archiving) per cluster |
+| RTO, central database and each tenant cluster | ≤ 1 hour | Promote a replica, or PITR restore. `DB_WRITE_URL` points at the central writer endpoint; tenant clusters' endpoints are in `core_db_clusters`. |
+| Per-tenant backup | Daily, kept 35 days (Q36) | `pg_dump -Fc` per tenant database to a private bucket, outside the app binary (ADR-0008 §6.4), or provider per-database snapshots |
+| Per-tenant restore | ≤ 1 business day | Restore the dump or a PITR copy into a new database, migrate it, switch the registry (ADR-0008 §6.4) |
+| Dedicated placement | Per contract | A dedicated or regional cluster (ADR-0008 §7.3) |
 | Object storage | Versioning plus cross-region replication | Provider features |
 | Redis | Not a source of truth | Cache and sessions can be lost. Queues on Cloud are SQS-backed. |
 | Drills | A quarterly restore test | Runbook |
@@ -211,8 +217,8 @@ Settings:
 
 - Phase 1 uses Cloud environment variables per environment. Phase 2 uses a cloud secret manager synced by External Secrets into Kubernetes `Secret`s. Nothing is committed: `.env` is ignored (`configuration.md`).
 - `APP_KEY` is per environment, and Cloud generates it. Rotation uses `APP_PREVIOUS_KEYS` (`encryption.md`).
-- The migrator database URL is available only to the deploy step. Runtime roles get the `app_runtime` URL.
-- Silo database URLs are separate secrets (`SILO_<NAME>_DATABASE_URL`).
+- The migrator credentials (`central_migrator`, `tenant_migrator`) are available only to the deploy step and the provisioning worker. The runtime gets the `app_central` URL and resolves tenant credentials itself.
+- Tenant database credentials are never stored in columns. `core_tenant_databases.secret_ref` points at a derived password (`derived:v<n>`, from the versioned master key `TENANT_DB_SECRET_V<n>`) or a secret-manager entry (`sm:<path>`) (ADR-0008 §2.1). Cluster admin credentials (`tenant_provisioner`) are separate secrets referenced from `core_db_clusters`.
 - Third-party keys (payments, video, mail) are read in `services.New` (`configuration.md#your-own-settings`) and are never logged. The query listener logs no bound values (`database.md#listening-for-queries`).
 
 ## Options considered
@@ -261,5 +267,6 @@ Cloud covers autoscaling, managed queues, the scheduler, previews and zero-downt
 1. [ ] Add the `APP_ROLE` and `OTEL_SERVICE_NAME` conventions and the queue names to `.env.example` in the first infrastructure feature.
 2. [ ] Add `JobOptions`/`WorkflowOptions` queue defaults to the module template (ADR-0005).
 3. [ ] Spike on Cloud: D2 (per-queue workers), D6 (wildcard domains in previews), ADR-0004 V4 (custom-domain TLS).
-4. [ ] Load test before the first paying tenant: confirm the connection budget and the request-transaction overhead.
-5. [ ] Write the runbooks: restore, silo onboarding, failover, rotating `APP_KEY`.
+4. [ ] Load test before the first paying tenant: confirm the connection budget (with tenant pools) and the request-transaction overhead.
+5. [ ] Write the runbooks: central and tenant restore, moving a tenant between clusters, a failed tenant rollout, failover, rotating `APP_KEY` and `TENANT_DB_SECRET_V<n>`.
+6. [ ] Choose the tenant-cluster provider and pooler (ADR-0008 B8) before COR-05.

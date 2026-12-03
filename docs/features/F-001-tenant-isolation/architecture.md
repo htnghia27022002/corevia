@@ -732,7 +732,7 @@ Every task is test-first. Each one ends with `scripts/verify.sh` green and is on
 
 **Phase 1: data and core**
 - [x] **T-11 (M)**: Central registry migrations (§2.3), models (§2.2), factories, `CentralTables` and `DualHomed`, `users.kind`, `models.Users` provider registered in bootstrap. (AC-17.8; prepares AC-18.5)
-- [ ] **T-12 (S)**: Tenant set package (`tenant.All`, `Required`, tenant `users` migration), `bootstrap.TenantMigrations()`, `services.New` signature and `Services` fields. (AC-17.1 and AC-17.2 basis)
+- [x] **T-12 (S)**: Tenant set package (`tenant.All`, `Required`, tenant `users` migration), `bootstrap.TenantMigrations()`, `services.New` signature and `Services` fields. (AC-17.1 and AC-17.2 basis)
 - [ ] **T-13 (M)**: `tenancy` core: `ID`, `None`, `MarshalJSON`, context value, `FromContext`, `Run` (nesting rule, captured central, `log.With`), `Current`, `Central`, sentinel errors with `StatusCode`, `IsMissingTenant`, `pools.Source`, `Lease`, `pools.Resolve` with its gates. (AC-1.4, 1.5, 1.6, 2.5, 23.9)
 - [ ] **T-14 (L)**: `pools.Registry`: lazy open, ping, refcount, TTL row cache, lazy LRU eviction, credentials (`derived`, `local`, `sm` refusal), encrypter; unit tests, including the no-leak assertions; `.env.example`. (AC-23.3 and AC-23.5 mechanisms; AC-14.x basis)
 - [ ] **T-15 (L)**: `tenancytest` core: database set (create, migrate, rebuild), `NewTenant` and its options (`House`, `WithStatus`, `Unreachable`, `Behind`, `WithoutDatabase`), fake `Source`, `Context`, `Committed`, `ScratchDatabases`, self-check, 4-tenant cap; and the context tests. (AC-21.1–21.3, 21.5–21.7, 4.6, 1.1, 2.1–2.3, 4.1–4.3, 4.7, 23.1, 23.8)

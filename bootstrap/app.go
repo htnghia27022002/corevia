@@ -1,6 +1,8 @@
 package bootstrap
 
 import (
+	"slices"
+
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
@@ -11,6 +13,7 @@ import (
 
 	"app/commands"
 	"app/database/migrations"
+	"app/database/migrations/tenant"
 	"app/database/schema"
 	"app/database/seeders"
 	"app/jobs"
@@ -51,8 +54,16 @@ func Options() laravel.Options {
 
 		Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
 
-		Services: laravel.BuildServices(services.New),
+		Services: laravel.BuildServices(func(env *config.Env, app *laravel.App) services.Services {
+			return services.New(env, app, TenantMigrations())
+		}),
 	}
+}
+
+// TenantMigrations returns the tenant migration set: Core's list plus each module's exported list.
+// It is never passed to Options.Migrations; it reaches commands through services (ADR-0005 §3).
+func TenantMigrations() []db.Migration {
+	return slices.Concat(tenant.All)
 }
 
 func share(r *web.Request) (inertia.Props, error) {

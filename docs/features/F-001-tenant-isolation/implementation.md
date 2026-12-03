@@ -23,7 +23,8 @@ updated: 2026-12-03
 | T-9 | done | `tests/spikes/b4_b22_queue_payload_test.go` | B22 **confirmed** → keep the backstop (D-10). B4 **refuted** for lifting the ban → `queue:"model"` ban on tenant jobs stays (C-5) |
 | T-10 | done | `tests/spikes/b7_provisioning_test.go` (build tag `roles`) | B7 partial **confirmed with conditions** → roles suite as designed, with three setup details (DV-5) |
 | T-11 | done | `database/migrations/2026_12_04_1000xx_*.go` (6), `database/migrations/central.go`, `models/tenant.go`, `models/membership.go`, `models/user.go`, `models/users.go`, `database/factories/tenant.go`, `database/seeders/seeders.go`, `bootstrap/app.go` | AC-17.8: `TestADuplicateStaffEmailIsRefused`. Also `TestCentralUsersAreStaffByDefaultAndNeverEndUsers` (`users_kind_check`) and `TestDeactivatedUsersAreNeitherFoundNorLoggedIn` (provider). Spike B1's stand-in tenant `users` table gained `kind` and `deactivated_at` (rule D-6). |
-| T-12 … T-15 | in progress | | Wave 1 |
+| T-12 | done | `database/migrations/tenant/tenant.go`, `database/migrations/tenant/2026_12_04_200000_create_users_table.go`, `bootstrap/app.go` (`TenantMigrations()`, services wiring), `services/services.go` | `TestTheTenantSetReachesServicesAndStaysOutOfTheCentralSet` (set reaches `services.From(ctx)`, `Required` in the set, no name in the central set, timestamp format). The AC-17.1/17.2 behaviour is proven once tenant databases exist (T-15, T-17). The tenant `users` columns are in the central table's physical order (D-6). |
+| T-13 … T-15 | in progress | | Wave 1 |
 | T-16 … T-32 | not started | | Later waves |
 
 ## Spike results (architecture.md §11)

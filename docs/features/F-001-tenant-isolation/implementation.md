@@ -22,7 +22,9 @@ updated: 2026-12-03
 | T-8 | done | `tests/spikes/b11_background_test.go` | B11 answered: the binding **is carried** (without the transaction) → fixes the AC-6.7 expectation (DV-3) |
 | T-9 | done | `tests/spikes/b4_b22_queue_payload_test.go` | B22 **confirmed** → keep the backstop (D-10). B4 **refuted** for lifting the ban → `queue:"model"` ban on tenant jobs stays (C-5) |
 | T-10 | done | `tests/spikes/b7_provisioning_test.go` (build tag `roles`) | B7 partial **confirmed with conditions** → roles suite as designed, with three setup details (DV-5) |
-| T-11 … T-32 | not started | | Out of scope of this run |
+| T-11 | done | `database/migrations/2026_12_04_1000xx_*.go` (6), `database/migrations/central.go`, `models/tenant.go`, `models/membership.go`, `models/user.go`, `models/users.go`, `database/factories/tenant.go`, `database/seeders/seeders.go`, `bootstrap/app.go` | AC-17.8: `TestADuplicateStaffEmailIsRefused`. Also `TestCentralUsersAreStaffByDefaultAndNeverEndUsers` (`users_kind_check`) and `TestDeactivatedUsersAreNeitherFoundNorLoggedIn` (provider). Spike B1's stand-in tenant `users` table gained `kind` and `deactivated_at` (rule D-6). |
+| T-12 … T-15 | in progress | | Wave 1 |
+| T-16 … T-32 | not started | | Later waves |
 
 ## Spike results (architecture.md §11)
 

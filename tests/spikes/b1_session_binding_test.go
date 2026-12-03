@@ -24,11 +24,13 @@ var tenantUserMigrations = []db.Migration{
 	{Name: "2026_12_04_900100_create_users_table", Run: func(ctx context.Context) error {
 		return schema.Create(ctx, "users", func(table *schema.Blueprint) {
 			table.ID()
+			table.String("kind").Length(16).Default("end_user")
 			table.String("name")
 			table.String("email").Unique()
 			table.Timestamp("email_verified_at").Nullable()
 			table.String("password")
 			table.RememberToken()
+			table.Timestamp("deactivated_at").Nullable()
 			table.Timestamps()
 		})
 	}},

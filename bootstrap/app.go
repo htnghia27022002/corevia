@@ -49,6 +49,8 @@ func Options() laravel.Options {
 		Listeners: listeners.All,
 		Jobs:      jobs.All,
 
+		Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
+
 		Services: laravel.BuildServices(services.New),
 	}
 }

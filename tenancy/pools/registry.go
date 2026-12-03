@@ -12,6 +12,8 @@ import (
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/db/postgres"
+
+	"app/models"
 )
 
 // Registry is the production Source. It opens each tenant's pool lazily, caches the registry
@@ -35,6 +37,21 @@ type entry struct {
 	retired    bool
 }
 
+// held is an entry with a reference taken, and the pool and tenant read under the lock.
+type held struct {
+	entry  *entry
+	pool   *db.DB
+	tenant models.Tenant
+}
+
+// take adds a reference. The registry's lock must be held.
+func (e *entry) take(now time.Time) held {
+	e.refs++
+	e.lastUsed = now
+
+	return held{entry: e, pool: e.pool, tenant: e.target.Tenant}
+}
+
 const (
 	pingTimeout = 5 * time.Second
 	sweepEvery  = 30 * time.Second
@@ -53,9 +70,9 @@ func (r *Registry) Config() Config {
 func (r *Registry) Acquire(ctx context.Context, tenantID int64) (Lease, error) {
 	now := date.Now(ctx)
 
-	if e, closing := r.warm(tenantID, now); e != nil {
+	if h, closing, ok := r.warm(tenantID, now); ok {
 		closeAll(closing)
-		return r.lease(ctx, e), nil
+		return r.lease(ctx, h), nil
 	}
 
 	target, err := Resolve(ctx, r.cfg, tenantID)
@@ -64,9 +81,9 @@ func (r *Registry) Acquire(ctx context.Context, tenantID int64) (Lease, error) {
 	}
 	location := locationOf(target)
 
-	if e, closing := r.refresh(tenantID, target, location, now); e != nil {
+	if h, closing, ok := r.refresh(tenantID, target, location, now); ok {
 		closeAll(closing)
-		return r.lease(ctx, e), nil
+		return r.lease(ctx, h), nil
 	}
 
 	pool, err := r.open(ctx, target)
@@ -74,10 +91,10 @@ func (r *Registry) Acquire(ctx context.Context, tenantID int64) (Lease, error) {
 		return Lease{}, err
 	}
 
-	e, closing := r.insert(tenantID, &entry{pool: pool, target: target, location: location, resolvedAt: now}, now)
+	h, closing := r.insert(tenantID, &entry{pool: pool, target: target, location: location, resolvedAt: now}, now)
 	closeAll(closing)
 
-	return r.lease(ctx, e), nil
+	return r.lease(ctx, h), nil
 }
 
 // Close closes every pool. Leases still in use fail afterwards.
@@ -94,54 +111,49 @@ func (r *Registry) Close() error {
 }
 
 // warm takes a reference on a cached entry whose registry row is younger than RegistryTTL.
-func (r *Registry) warm(tenantID int64, now time.Time) (*entry, []*db.DB) {
+func (r *Registry) warm(tenantID int64, now time.Time) (held, []*db.DB, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	e := r.entries[tenantID]
 	if e == nil || now.Sub(e.resolvedAt) >= r.cfg.RegistryTTL {
-		return nil, nil
+		return held{}, nil, false
 	}
-	e.refs++
-	e.lastUsed = now
+	h := e.take(now)
 
 	var closing []*db.DB
 	if now.Sub(r.swept) >= sweepEvery {
 		closing = r.evict(now)
 	}
 
-	return e, closing
+	return h, closing, true
 }
 
 // refresh keeps a cached pool whose tenant still lives at the same location, with the fresh row.
-func (r *Registry) refresh(tenantID int64, target Target, location string, now time.Time) (*entry, []*db.DB) {
+func (r *Registry) refresh(tenantID int64, target Target, location string, now time.Time) (held, []*db.DB, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	e := r.entries[tenantID]
 	if e == nil || e.location != location {
-		return nil, nil
+		return held{}, nil, false
 	}
 	e.target, e.resolvedAt = target, now
-	e.refs++
-	e.lastUsed = now
 
-	return e, r.evict(now)
+	return e.take(now), r.evict(now), true
 }
 
 // insert stores a newly opened pool. When another acquire won the race to the same location,
 // it keeps the winner and closes ours. A pool at an old location is retired: it closes once
 // its last lease is released.
-func (r *Registry) insert(tenantID int64, fresh *entry, now time.Time) (*entry, []*db.DB) {
+func (r *Registry) insert(tenantID int64, fresh *entry, now time.Time) (held, []*db.DB) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	var closing []*db.DB
 	if e := r.entries[tenantID]; e != nil {
 		if e.location == fresh.location {
-			e.refs++
-			e.lastUsed = now
-			return e, []*db.DB{fresh.pool}
+			return e.take(now), []*db.DB{fresh.pool}
 		}
 		delete(r.entries, tenantID)
 		e.retired = true
@@ -150,11 +162,9 @@ func (r *Registry) insert(tenantID int64, fresh *entry, now time.Time) (*entry, 
 		}
 	}
 
-	fresh.refs = 1
-	fresh.lastUsed = now
 	r.entries[tenantID] = fresh
 
-	return fresh, append(closing, r.evict(now)...)
+	return fresh.take(now), append(closing, r.evict(now)...)
 }
 
 // evict removes entries without leases that are idle longer than PoolIdle, then the least
@@ -188,8 +198,8 @@ func (r *Registry) evict(now time.Time) []*db.DB {
 	return closing
 }
 
-func (r *Registry) lease(ctx context.Context, e *entry) Lease {
-	pool := e.pool
+func (r *Registry) lease(ctx context.Context, h held) Lease {
+	e, pool := h.entry, h.pool
 	if encrypter, err := crypt.From(ctx); err == nil {
 		pool = pool.WithEncrypter(encrypter)
 	}
@@ -202,11 +212,11 @@ func (r *Registry) lease(ctx context.Context, e *entry) Lease {
 		r.mu.Unlock()
 
 		if closing {
-			e.pool.Close()
+			h.pool.Close()
 		}
 	})
 
-	return Lease{DB: pool, Tenant: e.target.Tenant, Release: release}
+	return Lease{DB: pool, Tenant: h.tenant, Release: release}
 }
 
 // open connects to the tenant's database and pings it, so a missing or unreachable database

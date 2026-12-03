@@ -33,6 +33,8 @@ var Option laraveltest.Option = laraveltest.OptionFunc(func(t testing.TB, option
 		}
 		app.Services(&Observations{seen: map[string]string{}, done: make(chan string, 16)})
 		app.Jobs(TouchProbes{})
+		app.Commands(&TouchProbesCommand{})
+		app.Schedule(Schedule)
 		app.Listeners(laravel.ListenQueued(QueueAudit))
 
 		return nil

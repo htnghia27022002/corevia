@@ -1,0 +1,150 @@
+package commands
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strconv"
+
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+
+	"app/models"
+	"app/services"
+	"app/tenancy"
+	"app/tenancy/pools"
+)
+
+// TenantsDemo creates the local demo tenants, each with a real database of its own at the
+// current tenant schema (AC-21.8, D-15). It refuses production, and a rerun creates nothing new.
+type TenantsDemo struct{}
+
+func (*TenantsDemo) Name() string { return "tenants:demo" }
+
+func (*TenantsDemo) Description() string {
+	return "Create the local demo tenants and their databases"
+}
+
+var demoTenants = []models.Tenant{
+	{Slug: "demo", Name: "Demo", Status: models.Active, RolloutCohort: "rest"},
+	{Slug: "house", Name: "House", Status: models.Active, IsHouse: true, RolloutCohort: "canary"},
+}
+
+func (*TenantsDemo) Run(ctx context.Context, c *console.Console) error {
+	if err := tenancy.EnsureNotProduction(ctx); err != nil {
+		return err
+	}
+	admin := services.From(ctx).TenantAdmin
+	secret := admin.Secrets[1]
+	if len(secret) == 0 {
+		return errors.New("demo tenants use derived passwords: set TENANT_DB_SECRET_V1 (scripts/setup.sh adds one)")
+	}
+	provisioner, err := admin.ProvisionerURL()
+	if err != nil {
+		return err
+	}
+
+	central, err := db.SelectOne[string](ctx, "select current_database()")
+	if err != nil {
+		return err
+	}
+	cluster, err := localCluster(ctx)
+	if err != nil {
+		return err
+	}
+
+	var ids []int64
+	for _, demo := range demoTenants {
+		tenant, err := ensureTenant(ctx, demo)
+		if err != nil {
+			return err
+		}
+		// Named after the central database, so local environments and test binaries sharing a
+		// server never collide...
+		name := fmt.Sprintf("%s_tenant_%d", central, tenant.ID)
+		spec := tenancy.DatabaseSpec{
+			Database: name, Role: name + "_app",
+			Password: pools.DerivedPassword(secret, tenant.ID), Owner: admin.MigratorName(),
+		}
+		if err := tenancy.CreateDatabase(ctx, provisioner, spec); err != nil {
+			return fmt.Errorf("tenant %s: %w", tenant.Slug, err)
+		}
+		if err := ensureDatabaseRow(ctx, tenant, cluster, spec); err != nil {
+			return fmt.Errorf("tenant %s: %w", tenant.Slug, err)
+		}
+		ids = append(ids, tenant.ID)
+	}
+
+	set := services.From(ctx).TenantMigrations
+	targets, err := rolloutTargets(ctx, newestMigration(set), 0, "all")
+	if err != nil {
+		return err
+	}
+	targets = slices.DeleteFunc(targets, func(target pools.Target) bool { return !slices.Contains(ids, target.Tenant.ID) })
+	if len(targets) == 0 {
+		c.Info("The demo tenants are ready.")
+		return nil
+	}
+
+	return migrateTenants(ctx, c, targets, set, len(targets))
+}
+
+func ensureTenant(ctx context.Context, demo models.Tenant) (models.Tenant, error) {
+	tenants, err := model.Query[models.Tenant]().WhereEq("slug", demo.Slug).Get(ctx)
+	if err != nil || len(tenants) > 0 {
+		return first(tenants), err
+	}
+	if err := model.Create(ctx, &demo); err != nil {
+		return models.Tenant{}, fmt.Errorf("creating the %s tenant: %w", demo.Slug, err)
+	}
+
+	return demo, nil
+}
+
+func ensureDatabaseRow(ctx context.Context, tenant models.Tenant, cluster models.DBCluster, spec tenancy.DatabaseSpec) error {
+	rows, err := model.Query[models.TenantDatabase]().WhereEq("tenant_id", tenant.ID).Get(ctx)
+	if err != nil || len(rows) > 0 {
+		return err
+	}
+
+	return model.Create(ctx, &models.TenantDatabase{
+		TenantID: tenant.ID, ClusterID: cluster.ID, Database: spec.Database, Role: spec.Role,
+		SecretRef: "derived:v1", Status: models.DatabaseReady, SchemaStatus: models.SchemaBehind,
+	})
+}
+
+// localCluster is the cluster row of the DATABASE_URL server, which holds the demo databases.
+func localCluster(ctx context.Context) (models.DBCluster, error) {
+	clusters, err := model.Query[models.DBCluster]().WhereEq("name", "local").Get(ctx)
+	if err != nil || len(clusters) > 0 {
+		return first(clusters), err
+	}
+
+	u, err := url.Parse(config.From(ctx).Database.URL)
+	if err != nil {
+		return models.DBCluster{}, errors.New("DATABASE_URL is not a valid URL")
+	}
+	port := int64(5432)
+	if p, err := strconv.ParseInt(u.Port(), 10, 64); err == nil {
+		port = p
+	}
+	cluster := models.DBCluster{Name: "local", Host: u.Hostname(), Port: port, Options: u.RawQuery, AcceptingNew: true, MaxDatabases: 500}
+	if err := model.Create(ctx, &cluster); err != nil {
+		return models.DBCluster{}, fmt.Errorf("creating the local cluster row: %w", err)
+	}
+
+	return cluster, nil
+}
+
+func first[T any](items []T) T {
+	var zero T
+	if len(items) == 0 {
+		return zero
+	}
+
+	return items[0]
+}

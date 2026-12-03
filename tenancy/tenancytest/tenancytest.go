@@ -17,7 +17,6 @@ import (
 	"sync"
 	"testing"
 
-	"go.laravel.com/config"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
@@ -87,8 +86,8 @@ func NewTenant(t testing.TB, client *laraveltest.Client, options ...Option) mode
 		option(&s)
 	}
 	ctx := client.Context()
-	if config.From(ctx).App.Env == "production" {
-		t.Fatal("tenancytest: test tenants are never created in production (BR-12)")
+	if err := tenancy.EnsureNotProduction(ctx); err != nil {
+		t.Fatalf("tenancytest: %v (APP_ENV=production, BR-12)", err)
 	}
 	st := stateOf(t, client)
 

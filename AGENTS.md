@@ -1,6 +1,6 @@
 # Ecom — Laravel for Go Application
 
-Ecom is an online store built as a full-stack Laravel for Go application with an Inertia + React + TypeScript + Tailwind frontend.
+This repository (code name `ecom`) is a multi-tenant, modular business SaaS platform. Its first modules are Commerce, CMS, Learning and Assessment; CRM, TMS and Ticketing come later. It is a full-stack Laravel for Go application with an Inertia + React + TypeScript + Tailwind frontend. See ADR-0004 (tenancy), ADR-0005 (modules) and ADR-0006 (deployment) in `docs/architecture/adr/`.
 
 ## Language Rule (mandatory)
 
@@ -59,6 +59,19 @@ Features go through Requirements → Architecture → Development → Review →
 - Keep handlers lean and resource-oriented, using standard CRUD actions (`Index`, `Show`, `Create`, `Store`, `Edit`, `Update`, `Destroy`). When an operation doesn't fit those verbs, create a focused sub-resource handler package rather than adding custom verb functions to an existing resource.
 - Write expressive, direct, idiomatic Go. Favor clear domain names, short cohesive functions, and shallow structure over layers of indirection (no speculative repositories or abstract wrappers). Use comments sparingly—only for a non-obvious *why*, never to narrate what the code does.
 - Keep tests straightforward and focused on app behavior. Write HTTP feature tests (`client.Get`, `client.Post`, etc.) with subsystem fakes (`queuetest.New`, `mailtest.New`, etc.), and test jobs, listeners, and scheduled logic directly in their own test files. Verify changes with real tests rather than throwaway scripts, and do not test framework behavior itself.
+
+### Developer checklist for multi-tenant, modular code
+
+See ADR-0004, ADR-0005 and ADR-0006 in `docs/architecture/adr/`.
+
+- Every tenant-owned table has `tenant_id`, an index that starts with `tenant_id`, unique constraints that include `tenant_id`, and an RLS policy (`tenancy.EnableRLS`). Platform-level tables are on the allow-list, with a reason.
+- Query tenant data only through the tenant scope, and load route models through the scoped query, so a record of another tenant answers 404.
+- Propagate the tenant context: jobs, queued listeners, workflows and broadcast events carry `TenantID`. Jobs use the `tenancy.Job` middleware, and `r.Background`, `db.Outside` and goroutines re-enter `tenancy.Run`. Never run a session-level `SET`.
+- Put the tenant in every shared key: cache and rate-limit keys, storage paths (`tenants/{id}/...`), search filters and channel names (`t.{tenant}.…`).
+- Module code lives in `modules/<name>/internal/`, in tables prefixed `<name>_`, and is registered in the module's `Register`. Never import another module's `internal/` or query another module's tables. Use its `contract` functions or `events`.
+- Reference people through the Core Contact (`contact_id`). Never add a module-local copy of name, email or phone.
+- Module jobs and workflows default to the module's queue (`JobOptions`/`WorkflowOptions`), and module routes are behind `RequireModule`.
+- Every tenant-owned resource has a cross-tenant test (`tenancytest.AssertIsolated`). The boundary and schema guard tests in `tests/architecture` must stay green.
 
 ## Skills
 

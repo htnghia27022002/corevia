@@ -16,3 +16,5 @@ Start from the official `laravel/go` skeleton (go.laravel.com v0.1.1), with an I
 ## Consequences
 - Positive: a single binary, built-in goroutines and durable workflows, fast tests, bundled agent skills and version-matched docs.
 - Negative: the framework is in **beta**, so APIs may change before 1.0. The version is pinned in `go.mod`. Read the changelog before upgrading.
+
+See also: ADR-0004 (multi-tenant SaaS), ADR-0005 (modular monolith), ADR-0006 (deployment and per-module scaling). The single binary now runs in several process roles.

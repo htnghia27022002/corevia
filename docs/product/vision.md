@@ -19,23 +19,35 @@ These decisions were made by the product owner. The tech-architect records them 
 | **Multi-tenant by default, pooled.** One shared database, every tenant-owned record tagged with its tenant, and database row-level security as defence in depth. Enterprise tenants can get a dedicated database (silo). Tenant storefronts are reached by subdomain and by custom domain. This supersedes the earlier recommendation of one deployment per client. | Isolation between tenants is a product promise, tested in every feature. A new tenant is created in the operator console, not by a new deployment. The enterprise tier can be sold with a dedicated database. | ADR-0004 |
 | **Modular monolith.** One codebase, one bounded context per module, modules talk only through public interfaces and domain events. A module becomes its own service only when its scale, team or release cadence diverge. | Modules can be switched on and off per tenant without breaking each other. A tenant without Commerce still has a working Learning module. | ADR-0005 |
 | **Hosting.** Start on Laravel Cloud with a 12-factor design that can move to Kubernetes later. The same application runs in separate roles (storefront, back office, API, one worker per module queue, scheduler, real-time) that scale independently. | A busy storefront or a heavy exam day does not slow down back-office work, and one module's background work does not hold up another's. | ADR-0006 |
+| **Control plane on a central domain, and a house tenant** (D21, 2026-12-03). The operator console runs on the central domain (`admin.<platform-domain>`), is built in Platform Core rather than on a business module, and has stricter security (MFA, short sessions, an optional IP allow-list). Our own business runs as the house tenant on the same modules as clients. Tenant billing sits behind a Core billing contract: manual at the MVP, an external billing provider in R2, and possibly the house tenant's Commerce later. The operator's only cross-tenant access is aggregated read-only metrics and audited, time-limited impersonation. | Provisioning and suspension keep working when a module is broken. A stolen operator session does not expose tenant data. We use our own product every day (marketing site, onboarding academy, later support and sales), with no special code for ourselves. | ADR-0007 |
+| **Self-service signup is delivered last** (D22, 2026-12-03). Clients are onboarded by the operator first; public signup and payment come in the last planned wave (SS), once the platform is stable. Cheap extension points are built now. | See "Go-to-market phases" below. | ADR-0007 |
 
 ## Product principles
 
 1. **Configuration, not customisation.** Every tenant runs the same code. Differences between tenants are plans, entitlements, settings, branding, templates and provider credentials. There are no per-client code forks. This is the price of the pooled model, and it is accepted.
 2. **The plan is the switch.** A plan entitles a tenant to modules (and, inside Commerce, to the Warehouse and Shipping sub-entitlements). A module that is not entitled is invisible everywhere: storefront, back office, settings, API, reports and notifications. Within its entitlements, a tenant admin may switch optional features off.
-3. **Isolation is a feature.** No tenant can see, reach or infer another tenant's data. Our own staff reach tenant data only through audited, time-limited impersonation.
+3. **Isolation is a feature.** No tenant can see, reach or infer another tenant's data. Our own staff see only aggregated, read-only metrics across tenants, and reach a tenant's data only through audited, time-limited impersonation. The operator never edits tenant orders or payments directly (ADR-0007).
 4. **One Contact per person, shared by every module.** Platform Core owns a shared **Contact** (also called a Party) for each person and, later, each organisation in a tenant. A Commerce customer, a Learning learner, a CRM lead or contact and a Ticketing requester all reference the same Contact. Future modules therefore get a unified customer view instead of each keeping its own copy of the person.
 5. **One activity timeline and one notification centre.** Core also owns a shared **activity timeline** per Contact, to which every module writes (order placed, enrolled, quiz passed, ticket solved, deal won), and a shared **notification centre** (channels, the tenant's sender identity, templates, delivery log and preferences). Modules publish events. They do not build their own timelines or mailers.
 6. **Modules stand alone, and integrate when both are present.** Learning works without Commerce. When both are entitled, a course also becomes sellable as a product. The same pattern applies later: Shipping can delegate to TMS, and Ticketing links to orders and enrollments.
+7. **We run our own business on the platform.** The house tenant uses the same modules as every client, with no special code paths. If a module is not good enough for us, it is not good enough for clients.
+
+## Go-to-market phases
+
+1. **Operator-assisted onboarding (MVP to R3).** Our team signs up each client: the operator creates the tenant in the console on the central domain, assigns a plan, and invites the first tenant admin. Billing is manual at the MVP and runs through an external billing provider from R2. Prospects find us through the house tenant's marketing site and learn the product in its onboarding academy. This phase teaches us which plans sell, what new admins struggle with, and what support costs.
+2. **Self-service signup (wave SS, last).** Once the platform is stable (entry criteria: Q42 in `feature-catalog.md`), prospects sign up on their own: public pricing page, signup, email verification, plan choice, subdomain picker, subscription checkout, automatic provisioning, trials, and self-service upgrade, downgrade and cancellation, behind rate limits, a CAPTCHA and an operator switch for manual approval (SIGN-01–SIGN-12). It launches with manual approval on.
+
+Self-service adds no new foundations. Its extension points are built early and cheaply: one idempotent provisioning entry point used by the console now and by signup later, tenant lifecycle states that already include `pending_verification`, `pending_payment` and `trial`, public-facing plan fields (public flag, display name, description, price per period, trial days), reserved subdomain names, and the billing contract (R2).
 
 ## Actors
 
 Actors sit at four levels. The roles matrix (to be written) is split the same way into **platform roles** and **tenant roles**.
 
 ### 1. Platform operator (our company)
-- **Platform operator** (super-admin): our staff in the **operator console**, which is separate from every tenant's back office. Creates tenants, assigns plans and entitlements, manages the tenant lifecycle (trial, suspension, deletion) and, from R2, tenant billing.
-- Later, platform roles split into **super-admin**, **support** (may impersonate a tenant user, with an audit trail) and **billing**.
+- **Platform operator** (super-admin): our staff in the **operator console** (the control plane) on the central domain, `admin.<platform-domain>`, which is separate from every tenant's back office. Signs in with MFA, on short sessions, optionally only from allowed IP addresses. Creates tenants, assigns plans and entitlements, manages the tenant lifecycle (trial, suspension, deletion) and, from R2, tenant billing. Sees other tenants only through aggregated metrics and, from R2, audited impersonation; never edits a tenant's orders or payments.
+- Later, platform roles split into **super-admin**, **support** (may impersonate a tenant staff user, with an audit trail) and **billing**.
+- **The house tenant.** Our company's own business is a tenant too (the "house tenant", or "tenant zero"). Our staff work in it with separate staff identities through the normal back office, like any client's staff: CMS for the marketing site and Learning for the onboarding academy from the MVP, Ticketing for tenant support and CRM for leads and sales from R3. Admins of client tenants are end users (customers, learners, ticket requesters) of the house tenant, with a separate login.
+- **Prospect** (from wave SS): a visitor of the marketing site who signs up on their own and becomes a new tenant's first admin.
 
 ### 2. Tenant admin
 - **Tenant admin**: the client's owner or administrator, with full access to their own tenant's back office. Manages settings, branding, domains, providers, staff and roles, and sees the tenant's plan, usage and invoices.
@@ -57,13 +69,13 @@ Staff of a tenant, each limited to the modules the tenant is entitled to:
 
 **Identity (proposed, ADR-0004, Q33).** One identity store. Tenant staff and platform operators are platform-level identities with **memberships** in tenants, so one staff login can serve several tenants. Customers and learners are scoped to one tenant: the same email used with two tenants means two separate accounts.
 
-The MVP has the platform operator (one role), tenant admins, guests, customers and learners. Tenant staff roles come with roles and permissions in R2 (PLT-07). Platform roles come in R2 (COR-12).
+The MVP has the platform operator (one role), tenant admins (including the house tenant's), guests, customers and learners. Tenant staff roles come with roles and permissions in R2 (PLT-07). Platform roles come in R2 (COR-12). Prospects arrive with self-service signup in wave SS.
 
 ## Module map
 
 | Module | Contents | Availability | Catalogue domains |
 |---|---|---|---|
-| **Platform Core** | Tenants, plans and entitlements, domains, operator console, tenant settings and branding, back-office access and staff, shared Contact, activity timeline, notification centre, end-user accounts, audit, exports, public API and webhooks | Always on for every tenant | COR, PLT (tenant configuration), ADM, CUS, RPT-01, INT-06 |
+| **Platform Core** | Tenants, plans and entitlements, domains, the control plane (operator console on the central domain, provisioning, lifecycle, billing contract, aggregated metrics, impersonation grants), the house tenant setup, self-service signup (wave SS), tenant settings and branding, back-office access and staff, shared Contact, activity timeline, notification centre, end-user accounts, audit, exports, public API and webhooks | Always on for every tenant. The control plane never depends on a business module | COR, SIGN, PLT (tenant configuration), ADM, CUS, RPT-01, INT-06 |
 | **Commerce** | One module (one bounded context, ADR-0005) with the sub-modules **Catalog**, **Orders**, **Payments** (incl. tax and invoicing), **Warehouse** and **Shipping**, plus the storefront, product types, promotions and commerce reports and integrations. Catalog, Orders and Payments are always included. Warehouse and Shipping are **sub-entitlements** a plan can leave out | Per plan | SF, CAT, ORD, PAY, INV, SHP, PRM, PLT product types (PLT-09–11, PLT-15–19), RPT-02–08, INT-01–05, INT-07 |
 | **CMS** | Pages, menus, banners, SEO, blog, media and landing pages | Per plan | CMS |
 | **Learning** | Courses, lessons, enrollment, access rules, progress and certificates | Per plan | LRN |
@@ -78,12 +90,14 @@ How the modules connect (through Core and events, never directly into each other
 - **TMS + Commerce (Shipping)**: a tenant's own fleet can act as a carrier for Commerce shipments.
 - **Ticketing + Commerce / Learning**: tickets link to orders, enrollments and exam results.
 - **CRM + everything**: CRM works on the shared Contact and reads the activity timeline. A won deal can become an order or corporate seats.
+- **The house tenant + modules**: our own business uses CMS (marketing site), Learning and Assessment (onboarding academy), and later Ticketing (tenant support) and CRM (leads and sales), exactly as a client would. Tenant billing does not run on the house tenant's Commerce until Commerce supports subscriptions and the switch criteria of ADR-0007 hold.
 
 ## Domains (proposed, not approved)
 
 | Domain | Prefix | Module | Summary | Relevant Laravel Go capabilities |
 |---|---|---|---|---|
-| Platform Core (SaaS) | COR | Core | Tenants, tenant resolution and domains, plans and entitlements, operator console, lifecycle and billing of tenants, impersonation, shared Contact, activity timeline, notification centre, public API and webhooks, tenant export and deletion, rate limiting | middleware, auth, database, queues, events, mail |
+| Platform Core (SaaS) | COR | Core | Tenants, tenant resolution and domains, plans and entitlements, operator console (control plane), house tenant, lifecycle and billing of tenants, aggregated platform metrics, impersonation, shared Contact, activity timeline, notification centre, public API and webhooks, tenant export and deletion, rate limiting | middleware, auth, database, queues, events, mail |
+| Self-service signup | SIGN | Core | Pricing page, signup, email verification, plan choice, subdomain picker, subscription checkout, automatic provisioning, trials, self-service plan changes and cancellation, abuse controls (wave SS) | auth, mail, rate limiting, http-client |
 | Tenant configuration and product types | PLT | Core / Commerce | Tenant settings, branding, localisation, roles, feature switches, provider configuration, templates and demo data; the product type and fulfilment framework (Commerce) | config, auth policies, service wiring |
 | Storefront | SF | Commerce | Customer-facing browsing, cart and checkout | Inertia pages, session |
 | CMS | CMS | CMS | Pages, banners, menus, blog and SEO content | models, filesystem |
@@ -109,12 +123,20 @@ How the modules connect (through Core and events, never directly into each other
 |---|---|
 | Platform | The whole SaaS product: Core plus all modules, run by our company for many tenants |
 | Platform operator | Our company's staff, working in the operator console. Creates and manages tenants, plans and entitlements. Never a tenant user |
-| Operator console | The platform operator's own application area, on the platform's domain, separate from every tenant's back office |
+| Operator console | The platform operator's user interface to the control plane, on the central domain, separate from every tenant's back office. Requires MFA, uses short sessions and can be limited to allowed IP addresses (ADR-0007) |
+| Control plane | The Platform Core part that runs the platform as a business across tenants: tenant registry and provisioning, plans and entitlements, lifecycle, domains, the billing contract, aggregated metrics, impersonation grants and the platform audit. It only touches platform-level data and never depends on a business module (ADR-0007) |
+| Central domain | The platform's own hosts, separate from tenant hosts: `admin.` (operator console), `app.` (tenant back offices), `api.` (public API) and `www.` (marketing site of the house tenant). These names can never be tenant subdomains |
+| House tenant | The tenant in which our company runs its own business ("tenant zero" as a nickname). An ordinary tenant on an internal plan with every module, isolated like any other, excluded from tenant billing, automatic lifecycle transitions and platform revenue metrics. No module has special code for it (ADR-0007) |
+| Billing contract | The Core interface between the tenant lifecycle and whatever bills tenants: manual at the MVP, an external billing provider from R2, and possibly the house tenant's Commerce later. The lifecycle reacts only to normalised billing events (ADR-0007) |
+| Platform metrics | Aggregated, read-only usage figures per tenant and period (for example GMV, active learners, storage), reported by modules. With impersonation, the operator's only view across tenants. They hold no personal data |
+| Self-service signup | Public signup and payment by new clients without operator involvement (pricing page, signup, verification, plan and subdomain choice, checkout, automatic provisioning, trials, self-service plan changes), delivered last in wave SS (D22) |
+| Provisioning | Creating a tenant and setting up its entitled modules, through one idempotent entry point (`ProvisionTenant`) used by the operator console and, later, by self-service signup |
+| Tenant lifecycle status | The state of a tenant: pending verification, pending approval, pending payment, trial, active, past due, suspended, cancelled. The full set exists from the MVP; automated transitions come in R2 |
 | Tenant | A client company that subscribes to the platform. All of its data, users, settings and domains belong to it and are isolated from other tenants |
 | Tenant admin | The owner or administrator of a tenant, with full access to that tenant's back office only |
 | Tenant staff | People who work in a tenant's back office under a tenant role (content editor, accountant, instructor and so on) |
 | End user | A guest, customer or learner of a tenant. End-user accounts are scoped to one tenant |
-| Plan | A subscription package that defines which modules a tenant is entitled to, its usage limits and, from R2, its price |
+| Plan | A subscription package that defines which modules a tenant is entitled to, its usage limits and, from R2, its charged price. Public plans also carry a display name, a description, a price per period and trial days for the pricing page; internal plans (such as the house tenant's) are never listed |
 | Module | A bounded business capability (Commerce, CMS, Learning, Assessment, and later CRM, TMS, Ticketing) that can be entitled per tenant. Platform Core is always on |
 | Sub-module / sub-entitlement | A part of a module. Where a plan can include or leave it out, it is a sub-entitlement of that module (Warehouse and Shipping in Commerce, ADR-0005), not a separate module |
 | Membership | The link between a platform-level staff identity and a tenant, carrying that person's tenant role (proposed, ADR-0004) |
@@ -126,7 +148,7 @@ How the modules connect (through Core and events, never directly into each other
 | Silo (siloed tenancy) | The enterprise option: one tenant gets a dedicated database, running the same code and features |
 | Tenant resolution | Working out which tenant a request belongs to: from the subdomain or custom domain for storefronts, and from the selected tenant plus a membership for the back office (ADR-0004) |
 | Custom domain | A tenant's own domain (for example shop.client.vn) pointing at the platform, with a certificate issued automatically |
-| Impersonation | A support operator acting as a named tenant user to diagnose a problem: time-limited, visible and audited |
+| Impersonation | A support operator acting as a named tenant staff user to diagnose a problem: time-limited, read-only by default, visible, audited in both the platform and the tenant audit log, and subject to the tenant's consent setting. With platform metrics, the operator's only access to tenant data |
 | Contact / Party | The single Core record for a person (and later an organisation) in a tenant. Customers, learners, CRM leads and Ticketing requesters all reference it. Staff users are not Contacts |
 | Activity timeline | The chronological record of everything that happened with a Contact across all modules, written through domain events |
 | Notification centre | The Core service that sends notifications for every module, with the tenant's sender identity, templates, delivery log and preferences |
@@ -142,7 +164,7 @@ How the modules connect (through Core and events, never directly into each other
 | Order line | One product in an order, with its own fulfilment status |
 | Minor units | Money is stored as an integer in the currency's smallest unit (VND has no subunit in practice) |
 | Payment | One attempt to collect money for an order, through a provider (gateway, COD or bank transfer). Tenants collect through their own merchant accounts |
-| Tenant billing | Our company charging tenants for their subscription. Separate from the payments tenants collect from their own customers |
+| Tenant billing | Our company charging tenants for their subscription, behind the billing contract. Separate from the payments tenants collect from their own customers |
 | COD | Cash on delivery: the carrier collects payment when the parcel is delivered |
 | Refund | Money returned to the customer, in full or in part, through the gateway or recorded manually |
 | E-invoice | A VAT invoice issued electronically through an authorised provider |
@@ -165,4 +187,4 @@ How the modules connect (through Core and events, never directly into each other
 | Lead / deal (CRM) | A potential customer being qualified / a sales opportunity moving through pipeline stages. Both reference Contacts |
 | Consignment (TMS) | A transport job for one or more packages from a shipper to a consignee, delivered on a trip |
 | Ticket (Ticketing) | A support request from a requester (a Contact), handled by agents in queues under SLAs |
-| Release (MVP / R2 / R3+ / Later) | The proposed delivery wave of a catalogue feature |
+| Release (MVP / R2 / R3+ / SS / Later) | The proposed delivery wave of a catalogue feature. SS (self-service) is the last planned wave, after R3; Later is an unscheduled pool |

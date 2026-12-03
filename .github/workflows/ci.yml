@@ -22,6 +22,12 @@ jobs:
             DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/corevia
         steps:
             - uses: actions/checkout@v4
+            # go test ./... runs packages in parallel, each with its central copy and four tenant test pools (F-001 §10).
+            - name: Raise Postgres max_connections
+              run: |
+                  docker exec ${{ job.services.postgres.id }} psql -U postgres -c "alter system set max_connections = 300"
+                  docker restart ${{ job.services.postgres.id }}
+                  until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres; do sleep 1; done
             - uses: actions/setup-go@v5
               with:
                   go-version-file: go.mod
@@ -32,3 +38,26 @@ jobs:
             - run: npm ci --no-audit --no-fund
             - run: cp .env.example .env && go run . key:generate --force
             - run: scripts/verify.sh
+
+    # Role refusal with real non-superuser roles (F-001 C-1, AC-4.4, AC-4.8). A required check.
+    isolation-roles:
+        runs-on: ubuntu-latest
+        services:
+            postgres:
+                image: postgres:16
+                env:
+                    POSTGRES_USER: postgres
+                    POSTGRES_PASSWORD: postgres
+                    POSTGRES_DB: corevia
+                ports: ['5432:5432']
+                options: >-
+                    --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+        env:
+            DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/corevia
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-go@v5
+              with:
+                  go-version-file: go.mod
+            - run: cp .env.example .env && go run . key:generate --force
+            - run: scripts/ci/roles.sh

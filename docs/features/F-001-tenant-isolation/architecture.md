@@ -757,7 +757,7 @@ Every task is test-first. Each one ends with `scripts/verify.sh` green and is on
 - [x] **T-28 (M)**: Central-access, house-flag, boundary and module-migration guards, plus the `tenancytest` import ban. (AC-23.7, 16.3)
 - [x] **T-29 (M)**: Job registry guard and the empty `jobs.PlatformJobs`; Core dispatcher guard (`dispatch_test.go`) with its empty platform-dispatch allow-list and fixture case. (AC-6.6, 6.2)
 - [x] **T-30 (S)**: Coverage gate. (AC-20.1, 20.2)
-- [ ] **T-31 (M)**: Roles suite (`tests/roles`, `scripts/ci/roles.sql`), `verify.sh` steps, `ci.yml` `isolation-roles` job, Postgres `max_connections`, gate test, and the branch-protection note for operations. (AC-4.4, 4.8, 4.6 roles, 23.8 roles, 20.3)
+- [x] **T-31 (M)**: Roles suite (`tests/roles`, `scripts/ci/roles.sql`), `verify.sh` steps, `ci.yml` `isolation-roles` job, Postgres `max_connections`, gate test, and the branch-protection note for operations. (AC-4.4, 4.8, 4.6 roles, 23.8 roles, 20.3)
 - [ ] **T-32 (S)**: Benchmarks and the rollout smoke test; record results in `implementation.md`. (§7 NFRs)
 
 **Total: 32 tasks** (10 spikes, 22 build tasks). Rough size: 15 S × ½ + 11 M × 1 + 6 L × 2 ≈ 30.5 days, plus a buffer for fallbacks and review rework ≈ **32 to 37 developer-days**. The spikes (T-1 to T-10) take about 5.5 days and decide whether any fallback changes the plan.

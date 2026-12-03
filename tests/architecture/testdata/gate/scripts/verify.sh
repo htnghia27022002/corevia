@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+step "go test"
+go test -count=1 ./...

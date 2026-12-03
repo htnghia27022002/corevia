@@ -78,6 +78,7 @@ type TenantDatabase struct {
 	CreatedAt     time.Time      `json:"created_at"`
 	UpdatedAt     time.Time      `json:"updated_at"`
 
+	Tenant  *Tenant    `json:"tenant,omitzero" model:"belongs_to"`
 	Cluster *DBCluster `json:"cluster,omitzero" model:"belongs_to"`
 }
 

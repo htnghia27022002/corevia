@@ -34,3 +34,25 @@ var Membership = factory.New(func(fake *factory.Faker) models.Membership {
 func House(_ *factory.Faker, tenant *models.Tenant) {
 	tenant.IsHouse = true
 }
+
+// DBCluster makes a cluster row for the local PostgreSQL server.
+var DBCluster = factory.New(func(fake *factory.Faker) models.DBCluster {
+	return models.DBCluster{
+		Name: fmt.Sprintf("cluster-%d", fake.Unique().Number(1, 9_999_999)),
+		Host: "127.0.0.1",
+		Port: 5432,
+	}
+})
+
+// TenantDatabase makes a ready, current database row for a new tenant on a new cluster.
+var TenantDatabase = factory.New(func(fake *factory.Faker) models.TenantDatabase {
+	name := fmt.Sprintf("t_%d", fake.Unique().Number(1, 9_999_999))
+
+	return models.TenantDatabase{
+		Database:     name,
+		Role:         name + "_app",
+		SecretRef:    "derived:v1",
+		Status:       models.DatabaseReady,
+		SchemaStatus: models.SchemaCurrent,
+	}
+}).For("tenant", Tenant).For("cluster", DBCluster)

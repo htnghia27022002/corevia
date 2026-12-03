@@ -34,7 +34,8 @@ updated: 2026-12-03
 | T-20 | done | `tenancy/each.go` (`Each`, `EachOption`, `IncludeSuspended`), `tenancy/tenancytest/fixture/commands.go` (`fixture:probes-touch`, `Schedule`, `TouchEveryTenant`), `tenancy/tenancytest/fixture/routes.go` (registers the command and schedule); tests `tests/feature/tenancy_schedule_test.go` | AC-7.1 `TestAPerTenantTaskRunsOnceForEachEligibleTenant` (`queuetest`: exactly one push each for an active and a trial tenant, none for pending-payment or cancelled; each `Attempt` sees only its own tenant), AC-7.2 `TestAFailingTenantDoesNotStopTheOthers` (A unreachable; B's unit completes; the joined error is tagged with A's ID only and matches `ErrUnavailable`), AC-7.3 `TestSuspendedTenantsAreSkippedUnlessIncluded`, AC-7.4 `TestAPlatformTaskCannotReadTenantTables`, AC-7.5 `TestATenantCommandWithoutATenantExitsNonZero` (exit 1, "No tenant is established." on stderr, no change), AC-7.6 `TestATenantCommandChangesOnlyTheNamedTenant`. Also `TestEachRefusesToFanOutFromInsideATenant` (DV-15). |
 | T-21 | done | `tenancy/tenancytest/isolated.go` (`AssertIsolated`, `Resource`, `Between`, `IsolationOption`), `tenancy/tenancytest/fixture/fixture.go` (`CreateProbe`), `tenancy/tenancytest/fixture/probes.go` (leaky `Show` uses the request's own binding when the fixed tenant is the current one); tests in `tests/feature/tenancytest_test.go`, `tests/feature/tenancy_identity_test.go` | AC-19.1 `TestAssertIsolatedPassesForAnIsolatedResource` (probes, every check; both tenants end with their own record and the other direction's raw write), AC-19.2 `TestAssertIsolatedNamesTheLeakingAction` (exactly one failure, naming "show"), AC-19.3 `TestAssertIsolatedNamesBothTenantsWhenTheyShareADatabase` (a `Source` that leases A's database for everyone; the failure names both slugs), AC-19.4 `TestAssertIsolatedDatabaseOnlyForm` (passes for `users`; an injected cross-write fails as "raw write in tenant B"), AC-23.2 `TestAssertIsolatedRunsBothDirections` (`Between(b, a)` with the leaky route fails only in the second direction, owner A / other B), AC-20.2 basis `TestTenantUsersAreIsolated` (database-only form on tenant `users`). Repeated 5× without a collision. Deviation DV-16. |
 | T-22 | done | tests `tests/feature/tenancy_concurrency_test.go` (no production change) | Committed mode with `TENANT_DB_MAX_CONNECTIONS=1` (asserted on the registry's config). AC-5.3 `TestConcurrentDuplicateSlugsStoreExactlyOne` (three rounds of two concurrent POSTs: one 201, one 422, one row), AC-14.1 `TestThousandInterleavedUnitsNeverReadAcrossTenants` (A, B, C; 1,000 units, 24 at a time; each unit checks `current_database()` and that the only probe name it sees is its tenant's marker), AC-14.2 `TestAUnitWithoutATenantAfterATenantUnitIsRefused` (undefined table, central `current_database()`, no tenant in the context), AC-14.3 `TestAFailedUnitDoesNotLeakIntoTheNextTenantsUnit` (A's unit fails with an aborted statement inside a transaction; B's next unit is on B's database with only B's rows; A's next unit has a usable connection and none of the rolled-back rows). Run with `-race` twice, clean. |
-| T-23 … T-32 | not started | | Later waves |
+| T-23 | done | tests `tests/feature/tenancy_status_test.go` (no production change) | AC-15.1 `TestASuspendedTenantsRowsStayInvisibleToOthers`, AC-15.2 `TestACancelledTenantsRowsStayInvisibleToOthers`, AC-15.3 `TestAPurgedTenantCannotBeEntered` (database still exists; `Run` → `ErrUnknownTenant` without entering; staff with a membership gets 404; B sees none of A's rows), AC-15.4 `TestAStatusChangeDoesNotTouchTenantData` (snapshots of A's probes and `users` unchanged across suspended, past due, cancelled and back to active), AC-16.1 `TestTheHouseTenantIsIsolatedBothWays` (`AssertIsolated` with `Between(house, a)`, all HTTP and database checks), AC-16.2 `TestHouseTenantRowsAreRefusedWithoutATenant` (probes refused; the house's end user is not in the central `users`, C-9). |
+| T-24 … T-32 | not started | | Wave 3 |
 
 ## Spike results (architecture.md §11)
 
@@ -230,18 +231,26 @@ Left in place for the final D-14 cleanup.
   - In transaction mode each unit entered from outside a tenant is its own `db.Concurrent` branch. A `Scope` request transaction is a savepoint on the tenant test transaction, so concurrent requests take turns (DV-2, DV-6).
   - `models.Users.FindForLogin` looks up by email only. Centrally, an operator and a staff identity may share an email (per-kind uniqueness), so the login flows (ADM-01, COR-03) must pass the expected kind, as ADR-0007 C5 already plans.
   - `go test ./...` now builds four tenant test databases per test binary that uses `tenancytest` (`<central test database>_t1` … `_t4`), about 0.5 s on the first run, then reused. A warm `NewTenant` takes about 10 ms.
+- **For T-24 to T-32 (wave 3).**
+  - Ready from wave 2: `tenancy.Scope`, `ResolveHost` (+ `ErrNotTenantHost`), `Realm`, `MarkRealm`, `CurrentMembership`, `Scoped`, `Job`, `Dispatch`, `Bulk`, `StartWorkflow`, `StartWorkflowOnce`, `KeyPrefix`, `ID.String`, `Each`, `IncludeSuspended`; `tenancytest.Staff`, `ActingAsStaff`, `EndUser`, `AssertIsolated`, `Resource`, `Between`; `fixture.Option` (routes, host lookup, `TouchProbes`, `AuditProbe` listener, `ProbeFlow`, `fixture:probes-touch`, `Schedule`, `Observations`), `fixture.CreateProbe`.
+  - T-27/T-30 (schema and coverage guards): the fixture table is `fixture.Table`; `AssertIsolated` calls write `Table`/`Also` as literals, including `Table: "users"` in `TestTenantUsersAreIsolated` (`tests/feature/tenancy_identity_test.go`) and `TestAssertIsolatedDatabaseOnlyForm`. `probeResource()` in `tenancytest_test.go` builds a `Resource` with the literal `"isolation_probes"` inside a helper, not in the call itself; the coverage gate excludes the fixture table anyway (§9).
+  - T-29 (dispatch guard): the only direct `queue.Dispatch`/`queue.Bulk`/`workflow.Attribute(...).Start*` calls outside `_test.go` are in `tenancy/dispatch.go`. The fixture package (`tenancy/tenancytest/fixture`) dispatches only through `tenancy.Dispatch`. The job registry guard must count `fixture.TouchProbes` and `fixture.AuditProbe` as tenant jobs (both have `TenantID tenancy.ID`, `Tenant()` and `tenancy.Job` first in `Middleware`) or exclude the test-only fixture package.
+  - T-28 (central-access guard): `fixture/probes.go`'s leaky `Show` calls `tenancy.Central` and `TenantPools.Acquire` on purpose; it is test-only Core code, outside `modules/`.
+  - T-31: committed-mode tests now open real `Registry` pools (one to three connections each) in `tenancy_requests_test.go`, `tenancy_jobs_test.go` and `tenancy_concurrency_test.go`; the connection budget in §10 still holds (at most four registry pools per test).
+  - No `Options.Errors.Render` exists (DV-10). If F-001b's AC-22.2 needs the unavailable cause in a log line, log it in `serve` before replacing the response, where the tenant ID is known.
+  - D-14 cleanup still pending: `b11_background_test.go`, `b9_test_databases_test.go`, `b2_central_handle_test.go`, `b3_opened_pool_test.go`, `b4_b22_queue_payload_test.go`, `b6_request_transaction_test.go` and `b10_stores_test.go` are now covered by feature tests (T-16 to T-22) and can be deleted before review; `b5` waits for T-24 and `b7` for T-31.
 - **Time.** The ten spikes took about 1.5 hours of agent time, against the plan's estimate of about 5.5 developer-days.
 
 ## Verification
-Summary of the last `scripts/verify.sh` run (after T-15):
+Summary of the last `scripts/verify.sh` run (after T-23):
 ```
-scripts/verify.sh (full: Go and frontend), 2026-12-03, exit 0, 10 s
+scripts/verify.sh (full: Go and frontend), 2026-12-03, exit 0, 12 s
 ==> gofmt / go vet / go build        ok
 ==> go test
-ok   app/tenancy          0.300s
-ok   app/tenancy/pools    0.552s
-ok   app/tests/feature    1.397s
-ok   app/tests/spikes     4.552s
+ok   app/tenancy          0.344s
+ok   app/tenancy/pools    0.407s
+ok   app/tests/feature    3.543s
+ok   app/tests/spikes     5.369s
 ==> frontend types / lint/format / build   ok
 All checks passed.
 
@@ -250,5 +259,5 @@ Also run: go test -count=1 -race ./tenancy/... ./tests/feature ./tests/spikes   
 ```
 
 ## Handoff to QA
-- How to run it / sample data: not yet. The spikes (T-1 to T-10) and wave 1 (T-11 to T-15: registry, tenant set, `tenancy` core, pool registry, `tenancytest`) are done; `go test -race ./tenancy/... ./tests/feature` covers them. `go test -race ./tests/spikes/` and `go test -tags roles ./tests/spikes/ -run B7` (the latter needs a superuser `DATABASE_URL`).
+- How to run it / sample data: not yet. The spikes (T-1 to T-10), wave 1 (T-11 to T-15: registry, tenant set, `tenancy` core, pool registry, `tenancytest`) and wave 2 (T-16 to T-23: `Scope`, identity, dispatcher and `Job`, workflow, `Each`, `AssertIsolated`, concurrency, status) are done; `go test -race ./tenancy/... ./tests/feature` covers them. `go test -race ./tests/spikes/` and `go test -tags roles ./tests/spikes/ -run B7` (the latter needs a superuser `DATABASE_URL`).
 - Risky areas QA should focus on: not yet applicable.

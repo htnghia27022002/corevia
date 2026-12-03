@@ -745,7 +745,7 @@ Every task is test-first. Each one ends with `scripts/verify.sh` green and is on
 - [x] **T-20 (M)**: `tenancy.Each`, `IncludeSuspended`, fixture command `fixture:probes-touch`, schedule fan-out test. (AC-7.1–7.6)
 - [x] **T-21 (L)**: `tenancytest.AssertIsolated` (`Resource`, `Between`, database-only form, both directions, `current_database()` check, messages naming the action and the tenants) plus `TestTenantUsersAreIsolated`. (AC-19.1–19.4, 23.2)
 - [x] **T-22 (M)**: Concurrency and pooling tests in committed mode with `TENANT_DB_MAX_CONNECTIONS=1`. (AC-5.3, 14.1–14.3)
-- [ ] **T-23 (S)**: Status-independence and house-tenant tests. (AC-15.1–15.4, 16.1, 16.2)
+- [x] **T-23 (S)**: Status-independence and house-tenant tests. (AC-15.1–15.4, 16.1, 16.2)
 
 **Phase 3: rollout and tooling**
 - [ ] **T-24 (L)**: `tenants:migrate`: targets, worker pool, coordinator bookkeeping, `Starting` capture, report, exit status, cohorts, skip-current rule. (AC-24.1, 24.2, 24.4)

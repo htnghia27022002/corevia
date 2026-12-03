@@ -14,13 +14,28 @@ import (
 )
 
 type observations struct {
-	mu   sync.Mutex
-	seen map[string]string
-	done chan string
+	mu      sync.Mutex
+	seen    map[string]string
+	done    chan string
+	release chan struct{}
 }
 
 func newObservations() *observations {
-	return &observations{seen: map[string]string{}, done: make(chan string, 8)}
+	return &observations{seen: map[string]string{}, done: make(chan string, 8), release: make(chan struct{})}
+}
+
+func (o *observations) releaseChannel() chan struct{} {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.release
+}
+
+// afterResponse lets goroutines started by the last request continue, and arms the next request.
+func (o *observations) afterResponse() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	close(o.release)
+	o.release = make(chan struct{})
 }
 
 func (o *observations) record(name string, ctx context.Context) {
@@ -44,7 +59,7 @@ func (o *observations) get(name string) string {
 	return o.seen[name]
 }
 
-func b11Routes(o *observations, release chan struct{}) func(route *routing.Router) {
+func b11Routes(o *observations) func(route *routing.Router) {
 	return func(route *routing.Router) {
 		route.Prefix("/_b11/t/{tenant}").Middleware(web.MiddlewareFunc(requestTransaction)).
 			Post("/background", func(r *web.Request) *web.Response {
@@ -52,6 +67,7 @@ func b11Routes(o *observations, release chan struct{}) func(route *routing.Route
 				o.record("db.Outside", db.Outside(r))
 				r.Background(func(ctx context.Context) error { o.record("r.Background", ctx); return nil })
 				laravel.Background(r, func(ctx context.Context) error { o.record("laravel.Background", ctx); return nil })
+				release := o.releaseChannel()
 				go func() {
 					<-release
 					o.record("goroutine with r after the response", r)
@@ -64,8 +80,7 @@ func b11Routes(o *observations, release chan struct{}) func(route *routing.Route
 // B11 (T-8): which tenant binding background work started from a tenant request sees.
 func TestB11BackgroundWorkKeepsTheTenantBinding(t *testing.T) {
 	o := newObservations()
-	release := make(chan struct{})
-	client := newClient(t, spikeApp(b11Routes(o, release)))
+	client := newClient(t, spikeApp(b11Routes(o)))
 	ctx := client.Context()
 	pool := tenantDatabase(t, ctx, "b11", db.Config{MaxConnections: 3})
 	_, tx := tenantTransaction(t, ctx, "b11tx")
@@ -94,13 +109,12 @@ func TestB11BackgroundWorkKeepsTheTenantBinding(t *testing.T) {
 			"db.Outside":                          "error: " + db.ErrSavepointOpen.Error(),
 			"r.Background":                        inTestTx,
 			"laravel.Background":                  inTestTx,
-			"goroutine with r after the response": "error: " + db.ErrTransactionEnded.Error(),
+			"goroutine with r after the response": "context: context canceled",
 		}},
 	} {
 		t.Run("tenant "+tc.tenant, func(t *testing.T) {
 			client.Post("/_b11/t/"+tc.tenant+"/background", nil).AssertOK()
-			close(release)
-			release = make(chan struct{})
+			o.afterResponse()
 			waitFor(t, o, 5)
 
 			if got := o.get("handler"); got != tc.handler {

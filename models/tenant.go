@@ -62,6 +62,27 @@ var TenantStatuses = []TenantStatus{
 	Trial, Active, PastDue, Suspended, Cancelled, Purged,
 }
 
+// ReservedSlug is a word that can never be a tenant subdomain (F-002 BR-7). Only
+// tenancy.CheckName reads it.
+type ReservedSlug struct {
+	ID        int64          `json:"id"`
+	Slug      string         `json:"slug"`
+	Reason    ReservedReason `json:"reason"`
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
+}
+
+func (ReservedSlug) TableName() string { return "core_reserved_slugs" }
+
+type ReservedReason string
+
+const (
+	ReservedPlatformHost  ReservedReason = "platform_host"
+	ReservedFutureFeature ReservedReason = "future_feature"
+	ReservedBrand         ReservedReason = "brand"
+	ReservedAbuse         ReservedReason = "abuse"
+)
+
 // TenantDatabase records where a tenant's database lives and its schema version.
 type TenantDatabase struct {
 	ID            int64          `json:"id"`

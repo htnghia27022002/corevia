@@ -14,4 +14,6 @@ var All = []db.Migration{
 	{Name: "2026_12_04_100300_create_core_tenant_databases_table", Run: createCoreTenantDatabasesTable},
 	{Name: "2026_12_04_100400_create_core_tenant_migration_runs_table", Run: createCoreTenantMigrationRunsTable},
 	{Name: "2026_12_04_100500_create_core_memberships_table", Run: createCoreMembershipsTable},
+	{Name: "2026_12_05_100000_create_core_reserved_slugs_table", Run: createCoreReservedSlugsTable},
+	{Name: "2026_12_05_100100_seed_core_reserved_slugs", Run: seedCoreReservedSlugs},
 }

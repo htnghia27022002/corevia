@@ -17,6 +17,14 @@ var Tenant = factory.New(func(fake *factory.Faker) models.Tenant {
 	}
 })
 
+// ReservedSlug makes a reserved word for a future feature.
+var ReservedSlug = factory.New(func(fake *factory.Faker) models.ReservedSlug {
+	return models.ReservedSlug{
+		Slug:   fmt.Sprintf("r-%s%d", fake.Word(), fake.Unique().Number(1, 9_999_999)),
+		Reason: models.ReservedFutureFeature,
+	}
+})
+
 // StaffUser makes a central staff identity.
 var StaffUser = User.State(func(_ *factory.Faker, user *models.User) {
 	user.Kind = models.Staff

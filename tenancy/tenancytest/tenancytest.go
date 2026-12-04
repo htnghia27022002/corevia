@@ -38,10 +38,12 @@ const behindVersion = "2000_01_01_000000_older_than_every_migration"
 type Option func(*spec)
 
 type spec struct {
-	status   models.TenantStatus
-	house    bool
-	database placement
-	name     string
+	status       models.TenantStatus
+	house        bool
+	database     placement
+	databaseName string
+	slug         string
+	name         string
 }
 
 type placement int
@@ -68,7 +70,22 @@ var (
 // OnDatabase registers a ready database row at name, such as a scratch database, with no schema
 // version yet, so tenants:migrate brings it up. It uses no tenant test database.
 func OnDatabase(name string) Option {
-	return func(s *spec) { s.database, s.name = namedDatabase, name }
+	return func(s *spec) { s.database, s.databaseName = namedDatabase, name }
+}
+
+// Slug sets the tenant's slug, which is its subdomain (default: a unique factory slug).
+func Slug(slug string) Option {
+	return func(s *spec) { s.slug = slug }
+}
+
+// Named sets the tenant's display name.
+func Named(name string) Option {
+	return func(s *spec) { s.name = name }
+}
+
+// StorefrontURL is the absolute URL of path on tenant's storefront host, <slug>.<STOREFRONT_DOMAIN>.
+func StorefrontURL(client *laraveltest.Client, tenant models.Tenant, path string) string {
+	return "http://" + tenant.Slug + "." + services.From(client.Context()).Platform.StorefrontDomain + path
 }
 
 // WithStatus sets the tenant's lifecycle status (default active).
@@ -94,6 +111,12 @@ func NewTenant(t testing.TB, client *laraveltest.Client, options ...Option) mode
 	tenant, err := factories.Tenant.Create(ctx, func(tenant *models.Tenant) {
 		tenant.Status = s.status
 		tenant.IsHouse = s.house
+		if s.slug != "" {
+			tenant.Slug = s.slug
+		}
+		if s.name != "" {
+			tenant.Name = s.name
+		}
 	})
 	if err != nil {
 		t.Fatalf("tenancytest: creating a tenant: %v", err)
@@ -107,7 +130,7 @@ func NewTenant(t testing.TB, client *laraveltest.Client, options ...Option) mode
 	case behindDatabase:
 		st.register(t, tenant, fmt.Sprintf("%s_behind_%d", st.central, tenant.ID), new(string(behindVersion)))
 	case namedDatabase:
-		st.register(t, tenant, s.name, nil)
+		st.register(t, tenant, s.databaseName, nil)
 	}
 
 	SelfCheck(t, client)

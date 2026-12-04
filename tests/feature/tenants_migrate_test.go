@@ -265,7 +265,7 @@ func TestRolloutOptionsNarrowTheTargets(t *testing.T) {
 }
 
 func TestRolloutNeedsForceInProduction(t *testing.T) {
-	client := tests.New(t, laraveltest.Env(map[string]string{"APP_ENV": "production"}))
+	client := tests.New(t, laraveltest.Env(map[string]string{"APP_ENV": "production", "PLATFORM_DOMAIN": "corevia.example", "STOREFRONT_DOMAIN": "corevia-shops.example"}))
 
 	client.Command("tenants:migrate").AssertFailed().AssertErrorOutputContains("--force")
 }

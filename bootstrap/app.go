@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/inertia"
+	"go.laravel.com/middleware"
 	"go.laravel.com/web"
 
 	"app/commands"
@@ -56,6 +57,8 @@ func Options() laravel.Options {
 
 		Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
 
+		Register: register,
+
 		Services: laravel.BuildServices(func(env *config.Env, app *laravel.App) services.Services {
 			return services.New(env, app, TenantMigrations())
 		}),
@@ -66,6 +69,24 @@ func Options() laravel.Options {
 // It is never passed to Options.Migrations; it reaches commands through services (ADR-0005 §3).
 func TenantMigrations() []db.Migration {
 	return slices.Concat(tenant.All)
+}
+
+// register wires what depends on the configured domains (ADR-0011): startup stops when they
+// are invalid (AC-8.2), and the host gate runs first, before TrustHosts and the session (B1).
+func register(app *laravel.Registrar) error {
+	platform, err := services.LoadPlatform(app.Env())
+	if err != nil {
+		return err
+	}
+
+	hosts := tenancy.NewHosts(platform)
+	app.Middleware(func(m *laravel.Middleware) {
+		m.Global.Prepend(tenancy.ResolveHost{Lookup: hosts.Lookup})
+		m.Replace(middleware.TrustHosts{Hosts: []string{platform.Domain, "*." + platform.Domain, "*." + platform.StorefrontDomain}})
+	})
+	app.Web(routes.Surfaces(platform))
+
+	return nil
 }
 
 func share(r *web.Request) (inertia.Props, error) {

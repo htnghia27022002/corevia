@@ -7,4 +7,5 @@ var All = []laravel.Command{
 	&TenantsMigrate{},
 	&TenantsMigrateStatus{},
 	&TenantsDemo{},
+	&TenantsCreate{},
 }

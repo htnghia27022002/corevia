@@ -17,6 +17,7 @@ var CentralTables = map[string]string{
 	"core_tenant_databases":      "Where each tenant's database lives, with its schema version (ADR-0008 §2.1).",
 	"core_tenant_migration_runs": "Per-tenant schema rollout history (US-24).",
 	"core_memberships":           "Links a central staff identity to a tenant; checked before the tenant database is bound (D17).",
+	"core_reserved_slugs":        "Reserved tenant subdomains, checked before a tenant exists (COR-02, ADR-0007 §5.6).",
 }
 
 // DualHomed lists the only table names that exist in both the central and every tenant database (D-6).

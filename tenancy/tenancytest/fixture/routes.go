@@ -1,30 +1,25 @@
 package fixture
 
 import (
-	"context"
-	"net"
-	"strings"
 	"testing"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
-	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
-	"go.laravel.com/model"
 	"go.laravel.com/routing"
+	"go.laravel.com/web"
 
-	"app/models"
+	"app/routes"
+	"app/services"
 	"app/tenancy"
 )
 
-// TenantHostSuffix makes <slug>.tenant.test a tenant host in fixture applications.
-const TenantHostSuffix = ".tenant.test"
-
-// Option installs the fixture's test-only routes on a test application, and tenancy.ResolveHost
-// with a lookup for <slug>.tenant.test hosts. None of it is part of bootstrap.Options().
+// Option installs the fixture's test-only routes on a test application. None of it is part of
+// bootstrap.Options(). Routes without a domain answer on every host, so on a tenant host the
+// application's own host gate binds them to that tenant (F-002 §3.8).
 var Option laraveltest.Option = laraveltest.OptionFunc(func(t testing.TB, options *laravel.Options) {
-	register, middleware, routes := options.Register, options.Middleware, options.Routes.Web
+	register, appRoutes := options.Register, options.Routes.Web
 	options.Register = func(app *laravel.Registrar) error {
 		if register != nil {
 			if err := register(app); err != nil {
@@ -37,13 +32,17 @@ var Option laraveltest.Option = laraveltest.OptionFunc(func(t testing.TB, option
 		app.Schedule(Schedule)
 		app.Listeners(laravel.ListenQueued(QueueAudit))
 
+		platform, err := services.LoadPlatform(app.Env())
+		if err != nil {
+			return err
+		}
+		app.Web(func(route *routing.Router, cfg *config.Config) {
+			routes.Storefront(route, platform).Get("/_fixture/to-home", redirectHome)
+		})
+
 		return nil
 	}
 	options.Workflows = append(options.Workflows, ProbeFlow{})
-	options.Middleware = func(m *laravel.Middleware, cfg *config.Config) {
-		middleware(m, cfg)
-		m.Global.Prepend(tenancy.ResolveHost{Lookup: lookupTenantHost})
-	}
 	options.Routes.Web = func(route *routing.Router, cfg *config.Config) {
 		scoped := route.Prefix("/_fixture/t/{tenant}").Middleware(auth.Authenticate{}, tenancy.Scope{})
 		scoped.Get("/probes", indexProbes)
@@ -55,29 +54,21 @@ var Option laraveltest.Option = laraveltest.OptionFunc(func(t testing.TB, option
 		scoped.Get("/leaky-probes/{probe}", showLeakyProbe)
 		scoped.Post("/background-work", startBackgroundWork)
 
+		route.Post("/_fixture/storefront-probes", storeProbe)
 		route.Post("/_fixture/login", storeSession)
 		route.Get("/_fixture/me", showCurrentUser)
 
-		routes(route, cfg)
+		appRoutes(route, cfg)
 	}
 })
 
-func lookupTenantHost(ctx context.Context, host string) (tenancy.ID, error) {
-	if name, _, err := net.SplitHostPort(host); err == nil {
-		host = name
-	}
-	slug, ok := strings.CutSuffix(host, TenantHostSuffix)
-	if !ok {
-		return tenancy.None, tenancy.ErrNotTenantHost
-	}
-
-	tenant, err := model.Query[models.Tenant]().WhereEq("slug", slug).First(ctx)
-	if db.IsNotFound(err) {
-		return tenancy.None, tenancy.ErrUnknownTenant
-	}
+// redirectHome sends a storefront request to its home, built from the resolved tenant's slug
+// rather than from request headers (AC-1.8).
+func redirectHome(r *web.Request) *web.Response {
+	tenant, err := tenancy.Current(r)
 	if err != nil {
-		return tenancy.None, err
+		return web.Fail(err)
 	}
 
-	return tenancy.ID(tenant.ID), nil
+	return web.RedirectRoute("storefront.home", "tenant", tenant.Slug)
 }

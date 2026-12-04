@@ -7,3 +7,5 @@
 .env
 /storage/framework/air
 /storage/framework/air-queue
+
+.claude/settings.local.json

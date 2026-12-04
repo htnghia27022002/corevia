@@ -126,7 +126,7 @@ func TestTheDemoCommandIsIdempotent(t *testing.T) {
 
 // AC-21.4
 func TestTestTenantCreationRefusesProduction(t *testing.T) {
-	client := demoClient(t, "APP_ENV", "production")
+	client := demoClient(t, productionDomains("APP_ENV", "production")...)
 	central := currentDatabase(t, client.Context())
 
 	client.Command("tenants:demo").AssertFailed().AssertErrorOutputContains("production")
@@ -148,4 +148,34 @@ func TestTestTenantCreationRefusesProduction(t *testing.T) {
 	if err := tenancy.EnsureNotProduction(demoClient(t).Context()); err != nil {
 		t.Errorf("EnsureNotProduction refused testing: %v", err)
 	}
+}
+
+// AC-7.2
+func TestTheDemoCommandPrintsEachTenantsAddresses(t *testing.T) {
+	client := demoClient(t, "APP_URL", "http://localhost:8000", "PLATFORM_DOMAIN", "")
+
+	client.Command("tenants:demo").
+		AssertSuccessful().
+		AssertOutputContains("http://demo.localhost:8000/").
+		AssertOutputContains("http://app.localhost:8000/t/demo").
+		AssertOutputContains("http://house.localhost:8000/").
+		AssertOutputContains("http://app.localhost:8000/t/house")
+	dropDemoDatabases(t, client)
+
+	// A rerun creates nothing and still lists the addresses.
+	client.Command("tenants:demo").AssertSuccessful().AssertOutputContains("http://demo.localhost:8000/")
+}
+
+// AC-7.1: under the true local defaults (both domains localhost) the demo storefront answers on
+// demo.localhost, through its real database.
+func TestTheDemoStorefrontAnswersOnItsLocalHost(t *testing.T) {
+	client := demoClient(t, "PLATFORM_DOMAIN", "", "STOREFRONT_DOMAIN", "", "APP_URL", "http://localhost:8000")
+
+	client.Command("tenants:demo").AssertSuccessful()
+	dropDemoDatabases(t, client)
+
+	client.Get("http://demo.localhost:8000/").AssertOK().AssertInertia("Storefront/Home").AssertProp("tenant.name", "Demo")
+	client.Get("http://house.localhost:8000/").AssertOK().AssertProp("tenant.name", "House")
+	client.Get("http://localhost:8000/").AssertOK().AssertInertia("Welcome")
+	client.Get("http://app.localhost:8000/t/demo").AssertNotFound()
 }

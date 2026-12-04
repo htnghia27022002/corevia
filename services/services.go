@@ -20,13 +20,19 @@ type Services struct {
 	TenantMigrations []db.Migration
 	// TenantAdmin holds the migrator and provisioner credentials, for tenants:migrate and tenants:demo.
 	TenantAdmin pools.Admin
+	// Platform holds the configured domains (ADR-0011 §1).
+	Platform Platform
 }
 
 func New(env *config.Env, app *laravel.App, tenantMigrations []db.Migration) Services {
+	// bootstrap's Register has already refused startup on LoadPlatform's error...
+	platform, _ := LoadPlatform(env)
+
 	return Services{
 		TenantPools:      pools.NewRegistry(tenantPools(env)),
 		TenantMigrations: tenantMigrations,
 		TenantAdmin:      tenantAdmin(env),
+		Platform:         platform,
 	}
 }
 

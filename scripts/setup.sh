@@ -19,5 +19,7 @@ if ! grep -q '^TENANT_DB_SECRET_V1=.' .env; then
     printf '\nTENANT_DB_SECRET_V1=%s\n' "$secret" >> .env
   fi
 fi
+# Lists each demo tenant's storefront and back-office address (F-002 AC-7.2)...
 go run . tenants:demo
-echo "Setup done. Start everything with: laravel dev   (or: npm run dev)"
+echo "Setup done. Start everything with: laravel dev   (or: npm run dev), then open the addresses above."
+echo "The platform itself (Welcome page) is at http://localhost:8000. See README, Local development."

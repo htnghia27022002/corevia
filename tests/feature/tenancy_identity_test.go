@@ -14,10 +14,6 @@ import (
 	"app/tests"
 )
 
-func tenantURL(tenant models.Tenant, path string) string {
-	return "http://" + tenant.Slug + fixture.TenantHostSuffix + path
-}
-
 func login(email string) fixture.Credentials {
 	return fixture.Credentials{Email: email, Password: "password"}
 }
@@ -105,13 +101,13 @@ func TestAnEndUserOfTenantAIsUnknownInTenantB(t *testing.T) {
 	}
 	aDatabase := currentDatabaseOf(t, tenancytest.Context(t, client, a))
 
-	client.PostJSON(tenantURL(a, "/_fixture/login"), login("lan@example.com")).AssertOK()
-	client.GetJSON(tenantURL(a, "/_fixture/me")).AssertOK().
+	client.PostJSON(tenancytest.StorefrontURL(client, a, "/_fixture/login"), login("lan@example.com")).AssertOK()
+	client.GetJSON(tenancytest.StorefrontURL(client, a, "/_fixture/me")).AssertOK().
 		AssertJSONPath("name", "Lan of A").AssertJSONPath("database", aDatabase)
 
-	client.GetJSON(tenantURL(b, "/_fixture/me")).AssertNotFound().AssertGuest()
+	client.GetJSON(tenancytest.StorefrontURL(client, b, "/_fixture/me")).AssertNotFound().AssertGuest()
 
-	client.GetJSON(tenantURL(a, "/_fixture/me")).AssertNotFound()
+	client.GetJSON(tenancytest.StorefrontURL(client, a, "/_fixture/me")).AssertNotFound()
 }
 
 // AC-17.5
@@ -182,15 +178,15 @@ func TestStaffAndEndUserWithTheSameEmailStayDistinct(t *testing.T) {
 	}
 
 	endUser := client.NewBrowser()
-	endUser.PostJSON(tenantURL(a, "/_fixture/login"), login("minh@example.com")).AssertOK().AssertJSONPath("kind", "end_user")
+	endUser.PostJSON(tenancytest.StorefrontURL(client, a, "/_fixture/login"), login("minh@example.com")).AssertOK().AssertJSONPath("kind", "end_user")
 	endUser.GetJSON("/_fixture/me").AssertNotFound().AssertGuest()
 
 	staffBrowser := client.NewBrowser()
 	staffBrowser.PostJSON("/_fixture/login", login("minh@example.com")).AssertOK().AssertJSONPath("kind", "staff")
-	staffBrowser.GetJSON(tenantURL(a, "/_fixture/me")).AssertNotFound().AssertGuest()
+	staffBrowser.GetJSON(tenancytest.StorefrontURL(client, a, "/_fixture/me")).AssertNotFound().AssertGuest()
 	staffBrowser.GetJSON("/_fixture/me").AssertNotFound()
 
-	client.ActingAs(&staff).GetJSON(tenantURL(a, "/_fixture/me")).AssertNotFound()
+	client.ActingAs(&staff).GetJSON(tenancytest.StorefrontURL(client, a, "/_fixture/me")).AssertNotFound()
 }
 
 // AC-17.10

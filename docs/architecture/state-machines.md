@@ -97,16 +97,18 @@ The enum has ten states from the MVP (ADR-0007 §5.2). A self-service signup ent
 
 | State | Storefront | Back office | API, jobs, schedules | Billing |
 |---|---|---|---|---|
-| `pending_verification`, `pending_approval`, `pending_payment` | Neutral page (COR-02): nothing is reachable | No back office yet. The signup status page is on `www.` (`signup.show`). | None | Nothing charged before `pending_payment`, then awaiting the first payment |
-| `provisioning` | Neutral "coming soon" page | Owner invitation pending | The `ProvisionTenantDatabase` workflow and module seeding jobs only | — |
+| `pending_verification`, `pending_approval`, `pending_payment` | Neutral "not found" page (`404`, COR-02): nothing is reachable | No back office yet. The signup status page is on `www.` (`signup.show`). | None | Nothing charged before `pending_payment`, then awaiting the first payment |
+| `provisioning` | Neutral "temporarily unavailable" page (`503`, COR-02 BR-4; was "coming soon") | Owner invitation pending | The `ProvisionTenantDatabase` workflow and module seeding jobs only | — |
 | `trial` | Open | Open, with a trial banner | Open | No charge |
 | `active` | Open | Open | Open | Charged |
 | `past_due` | Open | Open, with a payment banner for owner and admins | Open | Dunning |
 | `suspended` | Neutral "temporarily unavailable" page (`503`, no tenant details) | **Read-only**: non-GET requests refused, except billing pages for the owner | Scheduled per-tenant work skipped. Inbound payment webhooks still accepted. | No new charges |
-| `cancelled` | Neutral page | Owner only: data export (COR-15) and reactivation request | Skipped, except export and purge | Stopped |
-| `purged` | `404` (the host is released) | `404` | None | — |
+| `cancelled` | Neutral "temporarily unavailable" page (`503`, COR-02 Q-1: the tenant may still be reactivated) | Owner only: data export (COR-15) and reactivation request | Skipped, except export and purge | Stopped |
+| `purged` | Neutral "not found" page (`404`). The subdomain stays **held** by the tombstone for the hold period, then is released (T15a; COR-02 Q-8(b), ADR-0011 §5) | `404` | None | — |
 
-`tenancy.Scope` reads the status from the cached tenant registry, so a suspension takes effect without any module code (ADR-0007 §1).
+A tenant whose database is missing, unreachable or behind the required schema also gets the neutral "temporarily unavailable" page on its storefront (COR-02 BR-4).
+
+The storefront host gate (`tenancy.ResolveHost`, COR-02) reads the status through a host cache of at most 30 s. `tenancy.Scope` (back office) reads it on every request. So a suspension takes effect within 60 s without any module code (ADR-0007 §1, COR-02 BR-11).
 
 ### 1.2 Transitions
 
@@ -131,7 +133,8 @@ The enum has ten states from the MVP (ADR-0007 §5.2). A self-service signup ent
 | T12 | `suspended` → `active` | Operator, or `InvoicePaid` when the reason is `non_payment` or `trial_ended` | The reason allows automatic reactivation | — | `core.TenantStatusChanged` |
 | T13 | `trial` / `active` / `past_due` / `suspended` → `cancelled` | Owner request, operator, or the daily sweep after 60 days in `suspended` for `non_payment` **(proposal)** | Not the house tenant (unless the operator does it by hand) | `purge_after = now + 30 days` **(proposal, Q36)**. `billing.Cancel`. Export offered to the owner. | `core.TenantStatusChanged` |
 | T14 | `cancelled` → `active` | Operator reactivation | `now < purge_after` | Clear `purge_after`. `billing.StartSubscription`. | `core.TenantStatusChanged` |
-| T15 | `cancelled` → `purged` | Daily sweep starts `PurgeTenant` at `purge_after` | Still `cancelled`. Not the house tenant. Re-auth when the operator triggers it early. | The workflow revokes the tenant database role's login, deletes files under `tenants/{id}/`, video assets, search entries and `t:{id}:` cache keys, then drops the tenant database and its role (`DROP DATABASE`, ADR-0008 §6.3). It releases the domains, then keeps only a tombstone row (`id`, `slug` hash, dates) and a deletion record. | `core.TenantPurged` |
+| T15 | `cancelled` → `purged` | Daily sweep starts `PurgeTenant` at `purge_after` | Still `cancelled`. Not the house tenant. Re-auth when the operator triggers it early. | The workflow revokes the tenant database role's login, deletes files under `tenants/{id}/`, video assets, search entries and `t:{id}:` cache keys, then drops the tenant database and its role (`DROP DATABASE`, ADR-0008 §6.3). It releases the custom domains (COR-07), then keeps only a tombstone row (`id`, `slug`, dates) and a deletion record. **The tombstone keeps its slug**, so the subdomain stays taken and answers the neutral `404` until T15a (COR-02 Q-8(b)). | `core.TenantPurged` |
+| T15a | `purged` (slug held) → `purged` (slug released) | Daily sweep at `purged_at + hold` **(proposal: 35 days, the same as the backup expiry, SM-1)** | Still `purged`. Compare-and-set on the slug. | Replace the slug with `~<tenant id>`, a value outside the subdomain format, so the name becomes available and can never resolve. Keep a hash of the old slug in the deletion record. (COR-16; ADR-0011 §5) | — |
 
 **Retention after purge (proposal, Q36):** PITR backups of the tenant's cluster and the per-tenant dumps expire **35 days** after the purge (ADR-0006 §9, ADR-0008 §6.4), so the tenant's data is gone from every store within 35 days of `purged`. The deletion record states this date.
 
@@ -372,7 +375,7 @@ Access to lesson content is checked on every request through `HasAccess` (`activ
 
 | # | Item | Owner |
 |---|---|---|
-| SM-1 | Confirm the periods: trial grace 3 days, dunning grace 14 days, suspended-to-cancelled 60 days, retention 30 days, backups 35 days after purge (Q36) | Product owner |
+| SM-1 | Confirm the periods: trial grace 3 days, dunning grace 14 days, suspended-to-cancelled 60 days, retention 30 days, backups 35 days after purge (Q36), and the subdomain hold after purge (T15a, COR-02 Q-8(b); proposal 35 days) | Product owner |
 | SM-2 | Confirm the unpaid-order expiry (30 minutes) and the payment session lifetime (15 minutes) with the chosen gateway (Q3) | Product owner, PAY-02 design |
 | SM-3 | **The MVP has no refund feature (PAY-06 is R2), but LRN-05 says "a refund revokes the access", and ORD-02 cancels paid orders.** Proposal: the MVP staff cancel (O7) records an offline refund reference and revokes access. Gateway refunds arrive in R2. | Product manager, business analyst |
 | SM-4 | Q11: may a course be refunded or revoked after the learner has completed it or passed X % of it? Affects the guards on O8 and E3. | Product owner |
